@@ -132,6 +132,7 @@ function sayText(it) {
   return jp;
 }
 let speakToken = 0;
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 function speak(text, opt = {}) {
   return new Promise(resolve => {
     if (!synth) { resolve(false); return; }
@@ -147,7 +148,8 @@ function speak(text, opt = {}) {
     u.onend = () => fin(true); u.onerror = () => fin(false);
     // safety net: some engines never fire onend
     const guard = setTimeout(() => fin(true), 2500 + text.length * 450 / u.rate);
-    synth.speak(u);
+    // iOS can drop an utterance that comes right after cancel(): give it a moment
+    if (IOS) setTimeout(() => synth.speak(u), 80); else synth.speak(u);
   });
 }
 function sayItem(it, slow) { synth && synth.cancel(); return speak(sayText(it), { rate: slow ? 0.7 : 1 }); }
@@ -1352,7 +1354,7 @@ function pageToolkit() {
     ["#loan", "カ", "Loanwords", "Katakana words from English (and Dutch): how they change, false friends, and practice."],
     ["#signs", "止", "Read the signs", "Drawings of real Japanese signs: exits, toilets, push and pull, open and closed. Browse or take the quiz."],
     ["#numbers", "¥", "Numbers by ear", "Hear prices, times, platforms, rooms and dates, and type the number."],
-    ["#phone", "📱", "On your phone", "Take the app with you, also offline."]
+    ["#phone", "📱", "On every device", "iPhone, Android, Mac and Windows: install the app and use it offline."]
   ];
   app.innerHTML = `<h1>Toolkit</h1>${onlineNote}<p>Extra ways to practise next to the course. Everything uses the modules you have unlocked.</p>
     <div class="tools">${tools.map(([h, ic, t, d]) => `<a class="tool" href="${h}"><span class="tool-ic" aria-hidden="true">${ic}</span><b>${esc(t)}</b><span class="mute">${esc(d)}</span></a>`).join("")}</div>`;
@@ -1999,22 +2001,33 @@ function pageSigns(mode) {
 // ---------- on your phone ----------
 function pagePhone() {
   setNav("toolkit");
+  const SITE = "https://tijmen-brok.github.io/Japans/";
   app.innerHTML = `<p class="crumb"><a href="#toolkit">Toolkit</a> › On your phone</p>
-    <h1>Use the app on your phone</h1>
-    <p>Practise on the train, or in Japan without Wi-Fi. There are two ways.</p>
-    <div class="card"><h2 style="margin-top:0">1. The phone file (works offline)</h2>
-      <p>Your <b>Japans learning app</b> folder has a file called <b>japans-app-phone.html</b>. It is the whole app in one file: all modules, the 300 daily lessons, signs and numbers.</p>
-      <ol><li>Copy <b>japans-app-phone.html</b> to your phone, for example with OneDrive, Google Drive, a USB cable or by mailing it to yourself.</li>
-      <li><b>Android:</b> save it in Downloads and open it with Chrome. <b>iPhone:</b> Safari can't run a file like this from the Files app, so use way 2 there.</li>
-      <li>Bookmark it or add it to your home screen, so it opens like an app.</li></ol>
-      <p class="mute small">Progress on the phone is kept on the phone. To move it, use Export progress and Import progress in Settings.</p></div>
-    <div class="card"><h2 style="margin-top:0">2. The online version (needs internet)</h2>
-      <p>Open the online link on your phone and sign in. Listening, quizzes, signs and numbers all work there. Tip: in your browser menu choose <b>Add to Home screen</b>.</p></div>
-    <div class="card"><h2 style="margin-top:0">Japanese voice on the phone</h2>
-      <ul><li><b>Android:</b> Settings › System › Languages › Text-to-speech › Speech Services by Google › Install voice data › Japanese. Download it, then it also works offline.</li>
-      <li><b>iPhone:</b> Settings › Accessibility › Spoken Content › Voices › Japanese, and download Kyoko or Otoya.</li></ul>
-      <p class="mute small">Speaking with the microphone needs Chrome or Edge and an internet connection, because the browser sends the audio to its own speech service. Everything else works without internet.</p></div>
-`;
+    <h1>Use the app on every device</h1>
+    <p>The app works on iPhone, iPad, Android, Mac and Windows. Open the website once, add it to your home screen, and after that it also works offline.</p>
+    <div class="card"><h2 style="margin-top:0">The website</h2>
+      <p><a href="${SITE}">${SITE}</a></p>
+      <ul>
+        <li><b>iPhone / iPad (Safari):</b> tap the Share button <span aria-hidden="true">⎋</span>, then <b>Add to Home Screen</b>.</li>
+        <li><b>Android (Chrome):</b> menu <b>⋮</b> › <b>Install app</b> or <b>Add to Home screen</b>.</li>
+        <li><b>Mac:</b> Safari › File › <b>Add to Dock</b>, or in Chrome the install icon in the address bar.</li>
+        <li><b>Windows:</b> Edge or Chrome › the install icon in the address bar.</li>
+      </ul>
+      <p class="mute small">Open it once with internet, so it can save itself on the device. After that it works without internet, also in Japan.</p></div>
+    <div class="card"><h2 style="margin-top:0">Speaking with the microphone</h2>
+      <ul>
+        <li><b>Android, Windows, Mac:</b> use Chrome or Edge.</li>
+        <li><b>iPhone, iPad and Mac with Safari:</b> works when Siri or Dictation is on (Settings › Siri, or Settings › General › Keyboard › Enable Dictation). If the microphone doesn't respond in the home-screen app, open the website in Safari itself.</li>
+        <li><b>Firefox:</b> has no speech recognition. Say the sentence out loud and press “I said it right”.</li>
+      </ul>
+      <p class="mute small">Speech recognition needs internet, because the browser uses its own speech service. Listening and all other exercises work offline.</p></div>
+    <div class="card"><h2 style="margin-top:0">A Japanese voice</h2>
+      <ul><li><b>iPhone / iPad / Mac:</b> Settings › Accessibility › Spoken Content › Voices › Japanese: download Kyoko or Otoya (an enhanced voice sounds best).</li>
+      <li><b>Android:</b> Settings › Text-to-speech › Speech Services by Google › Install voice data › Japanese.</li>
+      <li><b>Windows:</b> Edge has natural voices (Nanami, Keita) built in.</li></ul>
+      <p class="mute small">On iPhone the very first sound only plays after you tap something. That is a rule of iOS, not a fault.</p></div>
+    <div class="card"><h2 style="margin-top:0">Your progress</h2>
+      <p>Progress is saved on each device and in each browser, so everyone who uses the link has their own. On iPhone the home-screen app keeps its own progress, separate from Safari. To move it, use <a href="#settings">Export progress and Import progress</a> in Settings.</p></div>`;
 }
 // ---------- progress visual: the climb up Mt Fuji and skill meters ----------
 const STAGES = ["First sentences", "Places and things", "Describing and the past", "Actions in progress", "Rules and advice", "Real conversations"];
@@ -2121,7 +2134,7 @@ function pageMore() {
     ["Learn", [["#words", "語", "Words", "Search all words and phrases"], ["#loan", "カ", "Loanwords", "Katakana words from English"], ["#narrator", "▶", "Narrator", "Hands-free listening"]]],
     ["Practise", [["#signs", "止", "Read the signs", "39 real signs with a quiz"], ["#numbers", "¥", "Numbers by ear", "Prices, times, platforms"], ["#dictation", "✎", "Dictation", "Hear it, type it"], ["#lab", "🎙", "Pronunciation lab", "Record and compare"], ["#kana/hira", "あ", "Kana chart", "Hiragana and katakana"]]],
     ["On the trip", [["#card", "🗂", "Survival card", "30 phrases and emergency numbers"], ["#map", "🗾", "Map", "Places from the course"]]],
-    ["You", [["#progress", "▦", "Progress", "Streak and memory levels"], ["#settings", "⚙", "Settings", "Voices, speed, trip date"], ["#resources", "↗", "Resources", "Free courses and links"], ["#phone", "📱", "On your phone", "Offline and voices"]]],
+    ["You", [["#progress", "▦", "Progress", "Streak and memory levels"], ["#settings", "⚙", "Settings", "Voices, speed, trip date"], ["#resources", "↗", "Resources", "Free courses and links"], ["#phone", "📱", "On every device", "Install, offline, voices"]]],
   ];
   app.innerHTML = `<h1>More</h1>${rows.map(([t, list]) => `<h2 class="th">${t}</h2><div class="mlist">${list.map(([h, ic, l, d]) => `<a href="${h}"><span class="qi">${ic}</span><span><b>${l}</b><small>${d}</small></span><span class="chev">›</span></a>`).join("")}</div>`).join("")}`;
 }
