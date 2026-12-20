@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Japanese for the trip</title>
+<meta name="description" content="Learn to speak and understand Japanese for your trip: daily lessons, conversations, signs, numbers and more. Free, works offline.">
+<meta name="theme-color" content="#233a6b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Japanese">
+<meta name="claude:search" content="An offline-style course for learning to speak and understand Japanese for a trip, with 100 modules from greetings to real conversations. Learners listen to native-style audio, answer quizzes, role-play dialogues, review with spaced repetition and use a kana chart, dictation and a printable survival card. Similar to a phrasebook combined with a language-learning app.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#today"><span class="sun" aria-hidden="true"></span><span>Japanese for the trip</span><span class="jp">旅の日本語</span></a>
+  <nav class="nav" aria-label="Main">
+    <a href="#today" data-nav="today">Today</a>
+    <a href="#home" data-nav="home">Course</a>
+    <a href="#daily" data-nav="daily">Daily lessons</a>
+    <a href="#review" data-nav="review">Daily review <b id="dueBadge" class="badge"></b></a>
+    <a href="#words" data-nav="words">Words</a>
+    <a href="#toolkit" data-nav="toolkit">Toolkit</a>
+    <a href="#narrator" data-nav="narrator">Narrator</a>
+    <a href="#progress" data-nav="progress">Progress</a>
+    <a href="#resources" data-nav="resources">Resources</a>
+    <a href="#settings" data-nav="settings">Settings</a>
+  </nav>
+</header>
+<main id="app" tabindex="-1"><p class="loading">Loading lessons…</p></main>
+<div id="player" class="player" hidden>
+  <div class="pl-text"><div id="plJp" class="pl-jp"></div><div id="plSub" class="pl-sub"></div></div>
+  <div class="pl-ctl">
+    <button id="plPause" class="btn ghost" type="button">Pause</button>
+    <button id="plStop" class="btn ghost" type="button">Stop</button>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<!-- Core first, then the lesson files. To add your own lessons, see README.md -->
+<script src="core.js"></script>
+<script src="modules/basics-1.js"></script>
+<script src="modules/basics-2.js"></script>
+<script src="modules/basics-3.js"></script>
+<script src="modules/basics-4.js"></script>
+<script src="modules/basics-5.js"></script>
+<script src="modules/advanced-1.js"></script>
+<script src="modules/advanced-2.js"></script>
+<script src="modules/advanced-3.js"></script>
+<script src="modules/advanced-4.js"></script>
+<script src="modules/advanced-5.js"></script>
+<script src="modules/my-modules.js"></script>
+<script src="modules/daily-words.js"></script>
+<script src="modules/daily-sentences.js"></script>
+<script src="modules/loanwords.js"></script>
+<script src="app.js"></script>
+<script>if("serviceWorker" in navigator&&location.protocol==="https:")navigator.serviceWorker.register("sw.js");</script>
+</body>
+</html>
