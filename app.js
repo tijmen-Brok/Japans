@@ -16,8 +16,11 @@ const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.get
 const dayKey = t => { const d = new Date(t); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); };
 function toast(msg) { const t = $("#toast"); toast.at = Date.now(); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 2600); }
 
+// Test builds keep their own progress, so testing never touches real progress
+const ENV = document.documentElement.dataset.env || "";
+const KEY = "jp-trip-progress-v1" + (ENV === "test" ? "-test" : "");
 // ---------- your name: lessons that say "I'm ..." use the learner's own name ----------
-const ME = (() => { let st = {}; try { st = (JSON.parse(localStorage.getItem("jp-trip-progress-v1")) || {}).settings || {}; } catch (e) { }
+const ME = (() => { let st = {}; try { st = (JSON.parse(localStorage.getItem(KEY)) || {}).settings || {}; } catch (e) { }
   return { en: st.myName || "Tijmen", ka: st.myKana || "テイメン", ro: st.myRomaji || "Teimen" }; })();
 if (ME.en !== "Tijmen" || ME.ka !== "テイメン" || ME.ro !== "Teimen") {
   const hk = ME.ka.replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
@@ -43,7 +46,6 @@ for (const m of MODS) {
 const modById = id => MODS.find(m => m.id === id);
 
 // ---------- progress state ----------
-const KEY = "jp-trip-progress-v1";
 const INTERVALS = [0, 1, 2, 4, 8, 16, 35]; // days per box (0-6)
 const DEFAULTS = { rate: 0.9, voice: "", enVoice: "", narrVoice: "", narrVoice2: "", narrAlt: false, pitch: 1, narrRate: 1, romaji: true, kana: true, unlockAll: true, pause: 3, repeats: 1, narrEnglish: true, narrMode: "repeat" };
 function fresh() { return { v: 1, items: {}, mods: {}, days: {}, settings: { ...DEFAULTS }, updated: 0 }; }
@@ -62,7 +64,28 @@ function save() {
 const ist = key => S.items[key] || (S.items[key] = { box: 0, due: 0, right: 0, wrong: 0, seen: 0 });
 const mst = id => S.mods[id] || (S.mods[id] = { listen: 0, speak: 0, convo: false, done: false, warm: "" });
 
+// weak points: items, sounds, number types and exercise types that often go wrong.
+// An item or sound counts as mastered after 3 correct answers in a row.
+const weakState = () => { const W = S.weak || (S.weak = {}); W.items = W.items || {}; W.sounds = W.sounds || {}; W.types = W.types || {}; return W; };
+function noteWeak(item, quality) {
+  const W = weakState(), w = W.items[item.key];
+  if (quality < 2) { const x = w || (W.items[item.key] = { n: 0, ok: 0 }); x.n++; x.ok = 0; x.at = Date.now(); }
+  else if (w) {
+    const k = dayKey(Date.now()); if (w.day !== k) { w.day = k; w.td = 0; }
+    if ((w.td || 0) >= 2) return; // at most 2 steps a day, so mastery is spread over at least two days
+    w.td = (w.td || 0) + 1; w.ok++;
+    if (w.ok >= 3) { delete W.items[item.key]; W.mastered = (W.mastered || 0) + 1; setTimeout(() => toast(`Mastered: ${item.jp}`), 400); } }
+}
+function noteType(type, ok) {
+  const W = weakState(), a = W.types[type] || (W.types[type] = []);
+  a.push(ok ? 1 : 0); if (a.length > 20) a.shift();
+}
+function weakItems(n = 10) {
+  const W = weakState();
+  return Object.entries(W.items).filter(([k]) => BYKEY[k]).sort((a, b) => (b[1].n - b[1].ok) - (a[1].n - a[1].ok) || (b[1].at || 0) - (a[1].at || 0)).slice(0, n).map(([k]) => BYKEY[k]);
+}
 function grade(item, quality) { // quality: 0 wrong, 1 almost, 2 right
+  noteWeak(item, quality);
   const st = ist(item.key);
   st.seen++;
   if (quality === 2) { st.right++; st.box = Math.min(6, st.box + 1); }
@@ -255,22 +278,111 @@ function toKana(s) {
   }
   return out;
 }
-function similarity(heardList, targets) {
-  let best = 0;
+// Tolerant matching: long vowels, the small っ, fillers and particle spellings don't cost points,
+// and the recogniser's spelling (kanji, katakana, digits) is turned into kana first.
+const FOLD = s => s.replace(/^(えーと|えと|あの|ええと|えー)+/, "")
+  .replace(/ー/g, "").replace(/っ/g, "")
+  .replace(/([おこそとのほもよろごぞどぼぽょ])[うお]/g, "$1").replace(/([えけせてねへめれげぜでべぺ])い/g, "$1")
+  .replace(/([あかさたなはまやらわがざだばぱゃ])あ/g, "$1").replace(/([いきしちにひみりぎじびぴ])い/g, "$1").replace(/([うくすつぬふむゆるぐずぶぷゅ])う/g, "$1")
+  .replace(/を/g, "お").replace(/づ/g, "ず").replace(/ぢ/g, "じ");
+const ratio = (a, b) => 1 - lev(a, b) / Math.max(a.length, b.length, 1);
+function matchInfo(heardList, targets) {
+  let best = { sc: 0, heard: heardList[0] || "", hk: "", tk: "" };
   const T = [];
   for (const t of targets) { const a = norm(t), b = toKana(t); a && T.push(a); b && b !== a && T.push(b); }
+  const tk = norm(toKana(targets[targets.length - 1] || targets[0] || ""));
   for (const h of heardList) {
     const H = [norm(h)]; const hk = toKana(h); if (hk !== H[0]) H.push(hk);
     for (const a of H) for (const b of T) {
       if (!a || !b) continue;
-      if (b.length >= 3 && a.includes(b)) return 1; // said the phrase plus a little extra
-      best = Math.max(best, 1 - lev(a, b) / Math.max(a.length, b.length));
+      let sc;
+      if (b.length >= 3 && a.includes(b)) sc = 1; // said the phrase plus a little extra
+      else {
+        const fa = FOLD(a), fb = FOLD(b);
+        sc = Math.max(ratio(a, b), fb.length >= 2 && fa.includes(fb) ? 1 : ratio(fa, fb));
+        if (b.length >= 6 && b.includes(a) && a.length >= b.length * 0.8) sc = Math.max(sc, 0.8); // a short ending was missed
+      }
+      if (sc > best.sc) best = { sc, heard: h, hk: H[H.length - 1], tk };
+      if (sc === 1) return best;
     }
   }
+  if (!best.hk && heardList.length) best.hk = toKana(heardList[0]);
+  best.tk = best.tk || tk; best.tj = norm(targets[0] || "");
   return best;
 }
+function similarity(heardList, targets) { return matchInfo(heardList, targets).sc; }
+// Compare what was heard with the target, mark what's different, and name the sound to work on.
+const SOUNDS = {
+  tsu2: { name: "The small っ (double consonants)", tip: "Hold a short, silent beat for the small っ: kit-te, not kite.", re: /っ/ },
+  long: { name: "Long vowels", tip: "Hold long vowels for two beats: arigatō, kōhī, sensei (say-say).", re: /ー|[おこそとのほもよろごぞどぼぽょ]う|[えけせてねへめれげぜでべぺ]い/ },
+  n: { name: "The ん sound", tip: "ん is a full beat of its own: ko-n-ni-chi-wa (5 beats).", re: /ん/ },
+  combo: { name: "Combined sounds (kya, sho, ryu)", tip: "Combined sounds like kyo, sha and ryo are one quick beat, not two: tō-kyō, not to-ki-yo.", re: /[ゃゅょ]/ },
+  r: { name: "The Japanese r", tip: "The Japanese r is a light tap of the tongue, somewhere between r, l and d.", re: /[らりるれろ]/ },
+  tsu: { name: "The つ sound", tip: "つ starts with “ts”, like the end of “cats”: tsu, not su.", re: /つ/ },
+  fu: { name: "The ふ sound", tip: "ふ is a soft breath through rounded lips, between f and h.", re: /ふ/ },
+  end: { name: "Sentence endings", tip: "Finish the sentence clearly: the end (です, ます, ません, か) carries the meaning in Japanese.", re: /(です|ます|ません|か)$/ },
+};
+function soundOf(t, i) {
+  const c = t[i], nx = t[i + 1] || "", pv = t[i - 1] || "";
+  if (c === "っ") return "tsu2";
+  if (c === "ん") return "n";
+  if (/[ゃゅょ]/.test(c) || /[ゃゅょ]/.test(nx)) return "combo";
+  if (c === "ー" || (c === "う" && /[おこそとのほもよろごぞどぼぽょ]/.test(pv)) || (c === "い" && /[えけせてねへめれげぜでべぺ]/.test(pv))) return "long";
+  if (/[らりるれろ]/.test(c)) return "r";
+  if (c === "つ") return "tsu";
+  if (c === "ふ") return "fu";
+  return "";
+}
+function diffKana(hk, tk) {
+  // longest common subsequence: which characters of the target were heard
+  const a = [...hk], b = [...tk], m = a.length, n = b.length;
+  const L = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) L[i][j] = a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const tOk = new Array(n).fill(false), hOk = new Array(m).fill(false);
+  for (let i = 0, j = 0; i < m && j < n;) { if (a[i] === b[j]) { tOk[j] = hOk[i] = true; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++; }
+  const sounds = {};
+  b.forEach((c, j) => { if (!tOk[j]) { const s = soundOf(b, j); if (s) sounds[s] = (sounds[s] || 0) + 1; } });
+  const tail = tOk.slice(-3).filter(x => !x).length;
+  if (n >= 6 && tail >= 2 && SOUNDS.end.re.test(tk)) sounds.end = (sounds.end || 0) + 2;
+  const mk = (arr, ok, cls) => arr.map((c, k) => ok[k] ? esc(c) : `<mark class="${cls}">${esc(c)}</mark>`).join("");
+  let run = 0, cur = 0; tOk.forEach(x => { cur = x ? 0 : cur + 1; run = Math.max(run, cur); });
+  return { target: mk(b, tOk, "miss"), heard: mk(a, hOk, "extra"), sounds: Object.keys(sounds).sort((x, y) => sounds[y] - sounds[x]), missed: tOk.filter(x => !x).length, run, n };
+}
+// Compare in kana, or in the written form when the recogniser used kanji the app can't read.
+function bestDiff(info) {
+  const k = diffKana(norm(info.hk || ""), norm(info.tk));
+  if (!info.tj || info.tj === norm(info.tk) || !KANJI.test(info.hk || "")) return k;
+  const w = diffKana(norm(info.heard || ""), info.tj);
+  return w.missed / Math.max(1, w.n) < k.missed / Math.max(1, k.n) ? w : k;
+}
+// "Almost" may miss a sound or a short ending, but not a whole word: then it's a different sentence.
+function wordsOk(info) {
+  if (!info || info.sc >= 1 || !info.tk) return true;
+  const d = bestDiff(info);
+  return d.run <= (d.n <= 6 ? 2 : Math.max(2, Math.floor(d.n * 0.3)));
+}
+function diffBox(info, ok) {
+  if (!info || !info.tk) return "";
+  const d = bestDiff(info);
+  const tip = d.sounds.length ? SOUNDS[d.sounds[0]].tip : d.missed ? "Say the marked part once more, a little slower." : "";
+  return `<div class="diff"><div><span class="k">Heard</span><span class="jp">${d.heard || "–"}</span></div>
+    <div><span class="k">Target</span><span class="jp">${d.target}</span></div>
+    ${!ok && tip ? `<div class="dtip">💡 ${esc(tip)}</div>` : ok && d.missed ? `<div class="dtip">💡 ${esc(tip)}</div>` : ""}</div>`;
+}
+// remember which sounds go wrong (and right) so practice can come back to them
+function noteSounds(info, sc) {
+  if (!info || !info.tk) return;
+  const W = weakState(), tk = norm(info.tk);
+  const d = diffKana(norm(info.hk || ""), tk);
+  if (sc < 1) d.sounds.slice(0, 2).forEach(k => { const s = W.sounds[k] || (W.sounds[k] = { n: 0, ok: 0 }); s.n++; s.ok = 0; s.at = Date.now(); });
+  if (sc >= 0.65) for (const k of Object.keys(W.sounds)) if (!d.sounds.includes(k) && SOUNDS[k] && SOUNDS[k].re.test(tk)) {
+    const s = W.sounds[k]; s.ok = (s.ok || 0) + 1;
+    if (s.ok >= 3) { delete W.sounds[k]; W.mastered = (W.mastered || 0) + 1; toast(`Sound mastered: ${SOUNDS[k].name}`); }
+  }
+  save();
+}
 
-window.JPDEBUG = { toKana, similarity, BYKEY };
+window.JPDEBUG = { toKana, similarity, BYKEY, verdict: (h, t) => { const i = matchInfo(h, t); return i.sc >= 0.65 && wordsOk(i) ? "great" : i.sc >= 0.42 && wordsOk(i) ? "almost" : "no"; } };
 // ---------- save folder (File System Access API, Chrome/Edge) ----------
 const framed = (() => { try { return window.top !== window.self; } catch (e) { return true; } })();
 const onlineNote = framed && location.protocol !== "file:" ? `<p class="feedback mid">This is the online version. Listening, quizzes, review and progress work here. The microphone, recording, printing and the save folder only work in the version on your PC (Documents › Japans learning app › index.html).</p>` : "";
@@ -552,10 +664,10 @@ function runQuiz(pane, items, opt) {
     if (i >= qs.length) return finish();
     const q = qs[i];
     const head = `<div class="prog"><span>${esc(q.label || opt.title)}</span><span>${i + 1} / ${qs.length}</span></div><div class="prog-bar"><i style="width:${100 * i / qs.length}%"></i></div>`;
-    const answer = q2 => { score += q2; i++; };
+    const answer = q2 => { score += q2; i++; noteType(q.type, q2 > 0); };
     if (q.type === "listen" || q.type === "jp2en") qChoice(pane, head, q, answer, next);
     else if (q.type === "en2jp") qChoice(pane, head, q, answer, next);
-    else qSpeak(pane, head, q.it, answer, next, q.type === "repeat");
+    else qSpeak(pane, head, q.it, answer, next, q.type === "repeat", q);
   };
   const finish = () => {
     const pct = Math.round(100 * score / (qs.length * 2));
@@ -612,25 +724,30 @@ function qChoice(pane, head, q, answer, next) {
     $("#nx").addEventListener("click", next);
   }));
 }
-function qSpeak(pane, head, it, answer, next, repeat) {
+function qSpeak(pane, head, it, answer, next, repeat, q = {}) {
+  const ctx = q.ctx; // conversation turn: the other person says ctx, you answer with it
   pane.innerHTML = `<div class="card center">${head}
     ${repeat ? `<div class="prompt">Listen, then say it after me</div>
       <div class="big-jp">${esc(it.jp)}</div><div class="mute ro">${esc(it.romaji)}</div><div style="margin:4px 0 10px">${esc(it.en)}</div>
       <div class="row" style="justify-content:center;margin-bottom:10px"><button class="play" id="rpl" type="button" aria-label="Play">▶</button><button class="play slow" id="rpls" type="button" aria-label="Play slowly">0.7×</button></div>`
+    : ctx ? `<div class="chat ctx"><div class="bubble"><div class="who">${esc(ctx.who)}</div><div class="jpl">${esc(ctx.jp)}</div>
+        <div id="ctxEn" class="mute" hidden>${esc(ctx.romaji)} · ${esc(ctx.en)}</div>
+        <div class="row" style="margin-top:6px"><button class="btn ghost small" id="ctxPl" type="button">▶ Play</button><button class="btn ghost small" id="ctxTr" type="button">Show meaning</button></div></div></div>
+      <div class="prompt">Answer out loud:<br>“${esc(it.en)}”</div>`
     : `<div class="prompt">Say in Japanese:<br>“${esc(it.en)}”</div>`}
-    ${SR ? `<button class="mic" id="mic" type="button">Speak</button><p class="mute" id="micHint">Press, then say the phrase out loud.</p>` : `<p class="mute">Say it out loud, then check the answer. (Speech recognition works in Chrome or Edge.)</p>`}
+    ${SR ? `<button class="mic" id="mic" type="button">Speak</button><p class="mute" id="micHint">Press, then say the phrase out loud.</p>` : `<p class="mute">Say it out loud, then check the answer. (Speech recognition works in Chrome, Edge and Safari.)</p>`}
     <div class="row" style="justify-content:center"><button class="btn ghost" id="hint" type="button">Hint</button><button class="btn ghost" id="reveal" type="button">Show answer</button></div>
     <div id="hintBox" class="mute" style="margin-top:8px"></div>
     <div id="fb"></div></div>`;
   let doneQ = false;
-  const finish = (q) => {
+  const finish = (qq) => {
     if (doneQ) return; doneQ = true;
-    grade(it, q); answer(q);
+    grade(it, qq); answer(qq);
     $("#fb").insertAdjacentHTML("beforeend", `<div class="row" style="justify-content:center;margin-top:12px"><button class="btn" id="nx" type="button">Next</button></div>`);
     $("#nx").focus(); $("#nx").addEventListener("click", next);
   };
-  const reveal = (cls, msg, heard) => {
-    $("#fb").innerHTML = `<div class="feedback ${cls}">${msg}${heard ? `<div class="mute" style="font-size:14px">I heard: <span class="heard">${esc(heard)}</span></div>` : ""}
+  const reveal = (cls, msg, info, ok) => {
+    $("#fb").innerHTML = `<div class="feedback ${cls}">${msg}${info ? diffBox(info, ok) : ""}
       <div class="big-jp">${esc(it.jp)}</div><div class="mute">${esc(it.romaji)}</div>
       <div class="row" style="justify-content:center;margin-top:8px"><button class="play" data-say="${esc(it.key)}" type="button" aria-label="Play">▶</button><button class="play slow" data-say-slow="${esc(it.key)}" type="button" aria-label="Play slowly">0.7×</button></div></div>`;
     sayItem(it);
@@ -640,6 +757,11 @@ function qSpeak(pane, head, it, answer, next, repeat) {
       <button class="btn ghost" data-q="0" type="button">Didn't know</button><button class="btn ghost" data-q="1" type="button">Almost</button><button class="btn ghost" data-q="2" type="button">Got it</button></div>`);
     $("#fb").querySelectorAll("[data-q]").forEach(b => b.addEventListener("click", () => { $("#fb").querySelector(".self").remove(); finish(+b.dataset.q); }));
   };
+  if (ctx) {
+    const playCtx = () => sayLine(ctx.jp, false, 1);
+    $("#ctxPl").addEventListener("click", playCtx); setTimeout(playCtx, 250);
+    $("#ctxTr").addEventListener("click", e => { $("#ctxEn").hidden = false; e.target.remove(); });
+  }
   if (repeat) { $("#rpl").addEventListener("click", () => sayItem(it)); $("#rpls").addEventListener("click", () => sayItem(it, true)); setTimeout(() => sayItem(it), 250); $("#hint").style.display = "none"; $("#reveal").textContent = "I can't say it now"; }
   $("#hint").addEventListener("click", () => { $("#hintBox").textContent = "Starts with: " + it.romaji.split(" ").slice(0, Math.max(1, Math.ceil(it.romaji.split(" ").length / 3))).join(" ") + " …"; });
   $("#reveal").addEventListener("click", () => { if (doneQ) return; reveal("mid", "<b>Answer:</b>"); selfGrade(); });
@@ -653,16 +775,14 @@ function qSpeak(pane, head, it, answer, next, repeat) {
       const heard = await listen(t => { $("#micHint").innerHTML = `I hear: <span class="heard">${esc(t)}</span>`; });
       mic.classList.remove("live"); mic.textContent = "Speak";
       if (!heard.length) { $("#micHint").textContent = "I didn't hear anything. Try again, a bit louder, or use Show answer."; return; }
-      const sc = similarity(heard, [it.jp, it.kana]);
-      if (sc >= 0.75) { reveal("good", "<b>Great pronunciation!</b>", heard[0]); finish(2); }
-      else if (sc >= 0.45) {
-        reveal("mid", "<b>Close!</b> Listen and compare.", heard[0]);
-        $("#fb").insertAdjacentHTML("beforeend", `<div class="row" style="justify-content:center;margin-top:10px"><button class="btn ghost small" id="retry" type="button">Try again</button><button class="btn ghost small" id="okAnyway" type="button">I said it right</button><button class="btn ghost small" id="almost" type="button">Count as almost</button></div>`);
-        $("#retry").addEventListener("click", () => { $("#fb").innerHTML = ""; });
-        $("#okAnyway").addEventListener("click", () => { $("#retry").parentElement.remove(); finish(2); });
-        $("#almost").addEventListener("click", () => { $("#retry").parentElement.remove(); finish(1); });
-      } else {
-        reveal("bad", "<b>Not quite.</b> Listen and try again.", heard[0]);
+      const info = matchInfo(heard, [it.jp, it.kana]), sc = info.sc;
+      noteSounds(info, sc);
+      // tolerant: clearly right = great, nearly right = counted as correct, with what to polish
+      const whole = wordsOk(info);
+      if (sc >= 0.65 && whole) { reveal("good", "<b>Great pronunciation!</b>", info, true); finish(2); }
+      else if (sc >= 0.42 && whole) { reveal("good almost", "<b>Almost perfect, counted as correct.</b> The marked part can be clearer:", info, false); finish(2); }
+      else {
+        reveal("bad", sc >= 0.42 ? "<b>Close, but a word is missing or different.</b> Compare what I heard with the target and try again." : "<b>Not quite yet.</b> Compare what I heard with the target and try again.", info, false);
         $("#fb").insertAdjacentHTML("beforeend", `<div class="row" style="justify-content:center;margin-top:10px"><button class="btn ghost small" id="retry" type="button">Try again</button><button class="btn ghost small" id="okAnyway" type="button">I said it right</button><button class="btn ghost small" id="skip" type="button">Didn't know</button></div>`);
         $("#retry").addEventListener("click", () => { $("#fb").innerHTML = ""; });
         $("#okAnyway").addEventListener("click", () => { $("#retry").parentElement.remove(); finish(2); });
@@ -722,9 +842,16 @@ function paneConvo(m, pane, opt = {}) {
         const heard = await listen(t => { $("#cfb").innerHTML = `I hear: <span class="heard">${esc(t)}</span>`; });
         cm.classList.remove("live"); cm.textContent = "Speak";
         const l = lines[step + 1];
-        const sc = similarity(heard, [l[1], l[2]]);
-        if (sc >= 0.65) { toast("Well said!"); accept(); }
-        else $("#cfb").innerHTML = heard.length ? `I heard: <span class="heard">${esc(heard[0])}</span>. Try again, or press Show line.` : "I didn't hear anything. Try again.";
+        const info = matchInfo(heard, [l[1], l[2]]), sc = info.sc;
+        if (heard.length) noteSounds(info, sc);
+        const whole = wordsOk(info);
+        if (sc >= 0.65 && whole) { toast("Well said!"); accept(); }
+        else if (sc >= 0.42 && whole) {
+          toast("Almost perfect, counted as correct."); accept();
+          const bs = pane.querySelectorAll("#chat .bubble.me:not(.hidden-line)"), lb = bs[bs.length - 1];
+          if (lb) lb.insertAdjacentHTML("beforeend", `<div class="mute small" style="margin-top:6px">Almost: what can be clearer</div>${diffBox(info, false)}`);
+        }
+        else $("#cfb").innerHTML = heard.length ? `<b>Not quite yet.</b> Try again, or press Show line.${diffBox(info, false)}` : "I didn't hear anything. Try again.";
       } catch (e) { cm.classList.remove("live"); cm.textContent = "Speak"; $("#cfb").textContent = "Speech recognition didn't work here. Say it out loud and press Show line."; }
     });
     // If the first line belongs to the other role, show it right away
@@ -864,12 +991,15 @@ function pageReview() {
   setNav("review");
   const due = dueItems();
   const fallback = weakFirst(ITEMS.filter(isSeen)).slice(0, 12);
-  const items = (due.length ? due : fallback).slice(0, 20);
+  const wk = weakItems(5), wkeys = new Set(wk.map(i => i.key));
+  const items = wk.concat((due.length ? due : fallback).filter(i => !wkeys.has(i.key))).slice(0, 20);
   app.innerHTML = `<h1>Daily review</h1>
+    ${wk.length ? `<p class="goal">⚑ Your ${wk.length} weakest items come first. <a href="#weak">See all weak points</a></p>` : ""}
     <p>${due.length ? `${due.length} words and phrases are due today. Short reviews every day keep everything fresh until your trip.` : items.length ? "Nothing is due today. Here is a bonus round with your weakest items." : "You haven't practiced anything yet. Start with module 1."}</p>
     <div id="pane"></div>`;
   if (!items.length) { $("#pane").innerHTML = `<a class="btn" href="#m/${MODS[0].id}/learn">Start module 1</a>`; return; }
-  runQuiz($("#pane"), items, { types: ["listen", "speak", "en2jp", "speak"], title: "Daily review", next: "#home", nextLabel: "Back to the course" });
+  const plan = items.map((it, n) => wkeys.has(it.key) ? { it, type: it.ctx ? "reply" : "speak", ctx: it.ctx, label: "Your weak points first" } : { it, type: ["listen", "speak", "en2jp", "speak"][n % 4] });
+  runQuiz($("#pane"), items, { plan, title: "Daily review", next: "#home", nextLabel: "Back to the course" });
 }
 
 // ---------- words ----------
@@ -1165,9 +1295,9 @@ function runDictation(pane, pool) {
     const check = (typed) => {
       if (done) return; done = true;
       const sc = typed === null ? 0 : dictScore(typed, it);
-      const q = sc >= 0.85 ? 2 : sc >= 0.6 ? 1 : 0;
+      const q = sc >= 0.75 ? 2 : sc >= 0.5 ? 1 : 0;
       score += q; grade(it, q);
-      $("#dfb").innerHTML = `<div class="feedback ${q === 2 ? "good" : q === 1 ? "mid" : "bad"}"><b>${q === 2 ? "Correct!" : q === 1 ? "Close!" : "Here's the answer:"}</b>
+      $("#dfb").innerHTML = `<div class="feedback ${q === 2 ? "good" : q === 1 ? "mid" : "bad"}"><b>${q === 2 ? (sc < 1 ? "Correct! (a small typo doesn't count)" : "Correct!") : q === 1 ? "Close!" : "Here's the answer:"}</b>
         ${typed ? `<div class="mute" style="font-size:14px">You typed: ${esc(typed)}</div>` : ""}
         <div class="big-jp" style="font-size:24px">${esc(it.jp)}</div><div class="ro">${esc(it.romaji)}</div><div class="mute">${esc(it.en)}</div>
         <div class="row" style="justify-content:center;margin-top:10px"><button class="btn" id="dnx" type="button">Next</button></div></div>`;
@@ -1353,7 +1483,8 @@ function pageToolkit() {
     ["#narrator", "▶", "Narrator", "Hands-free listening: let the app read modules aloud while you repeat."],
     ["#loan", "カ", "Loanwords", "Katakana words from English (and Dutch): how they change, false friends, and practice."],
     ["#signs", "止", "Read the signs", "Drawings of real Japanese signs: exits, toilets, push and pull, open and closed. Browse or take the quiz."],
-    ["#numbers", "¥", "Numbers by ear", "Hear prices, times, platforms, rooms and dates, and type the number."],
+    ["#numbers", "¥", "Numbers by ear", "Learn the patterns, practise prices, times, platforms, rooms and dates, then take the test."],
+    ["#weak", "⚑", "Weak points", "What often goes wrong for you, found automatically, with focused practice."],
     ["#phone", "📱", "On every device", "iPhone, Android, Mac and Windows: install the app and use it offline."]
   ];
   app.innerHTML = `<h1>Toolkit</h1>${onlineNote}<p>Extra ways to practise next to the course. Everything uses the modules you have unlocked.</p>
@@ -1471,6 +1602,35 @@ SUNITS.forEach((u, ui) => u.d.forEach((day, di) => {
     return it;
   });
 }));
+// Conversation turns: in each step's conversation, the line you say right after the other person speaks.
+const CTURNS = SUNITS.map((u, ui) => {
+  if (!u.g) return [];
+  const out = [];
+  u.g.l.forEach((l, n) => {
+    const prev = u.g.l[n - 1];
+    if (l[0] !== "B" || !prev || prev[0] !== "A") return;
+    const key = "cv|" + ui + "|" + n;
+    const it = BYKEY[key] || (BYKEY[key] = { key, mod: DAILY_MOD, kind: "sentence", jp: l[1], kana: l[2], romaji: l[3], en: l[4], note: "", words: [], unit: ui, day: ui * 5 + 1, turn: true,
+      ctx: { who: u.g.r[0], jp: prev[1], kana: prev[2], romaji: prev[3], en: prev[4] } });
+    out.push(it);
+  });
+  return out;
+});
+// Conversation keepers: what to say when you don't understand, so a real conversation keeps going. One a day, in rotation.
+const RESCUE = [
+  ["もう一度お願いします。", "もういちどおねがいします。", "Mō ichido onegaishimasu.", "Once more, please."],
+  ["ゆっくりお願いします。", "ゆっくりおねがいします。", "Yukkuri onegaishimasu.", "Slowly, please."],
+  ["すみません、分かりません。", "すみません、わかりません。", "Sumimasen, wakarimasen.", "Sorry, I don't understand."],
+  ["英語は大丈夫ですか。", "えいごはだいじょうぶですか。", "Eigo wa daijōbu desu ka.", "Is English OK?"],
+  ["書いてください。", "かいてください。", "Kaite kudasai.", "Please write it down."],
+  ["ちょっと待ってください。", "ちょっとまってください。", "Chotto matte kudasai.", "Just a moment, please."],
+  ["これは日本語で何ですか。", "これはにほんごでなんですか。", "Kore wa nihongo de nan desu ka.", "What is this in Japanese?"],
+  ["日本語が少し分かります。", "にほんごがすこしわかります。", "Nihongo ga sukoshi wakarimasu.", "I understand a little Japanese."],
+  ["なるほど。", "なるほど。", "Naruhodo.", "I see. (showing you follow)"],
+  ["そうですか。", "そうですか。", "Sō desu ka.", "Is that so? / Oh, really?"],
+  ["すみません、もう一度言ってください。", "すみません、もういちどいってください。", "Sumimasen, mō ichido itte kudasai.", "Sorry, could you say that again?"],
+  ["もう少しゆっくり話してください。", "もうすこしゆっくりはなしてください。", "Mō sukoshi yukkuri hanashite kudasai.", "Please speak a little more slowly."],
+].map((r, n) => { const key = "rs|" + n; return BYKEY[key] || (BYKEY[key] = { key, mod: DAILY_MOD, kind: "phrase", jp: r[0], kana: r[1], romaji: r[2], en: r[3], note: "Keeps a conversation going" }); });
 const daySent = d => SDAY[d] || [];
 const dayUnit = d => SUNITS[Math.floor((d - 1) / 5)];
 const unitNr = d => Math.floor((d - 1) / 5) + 1;
@@ -1481,7 +1641,9 @@ function dayReviewItems(d) {
     const due = all.filter(i => i.day < d && isDue(i));
     return weakFirst([...new Map([...due, ...pool].map(i => [i.key, i])).values()]).slice(0, n);
   };
-  return { sent: pick([1, 2, 4, 7, 14, 30], daySent, SITEMS, 6), words: pick([1, 3, 7, 14, 30], dayWords, DWORDS, 6) };
+  const wk = weakItems(10), sent = pick([1, 2, 4, 7, 14, 30], daySent, SITEMS, 6), words = pick([1, 3, 7, 14, 30], dayWords, DWORDS, 6);
+  const ws = wk.filter(i => i.kind !== "word" && !sent.includes(i)).slice(0, 3), ww = wk.filter(i => i.kind === "word" && !words.includes(i)).slice(0, 2);
+  return { sent: ws.concat(sent).slice(0, 7), words: ww.concat(words).slice(0, 7), weak: new Set([...ws, ...ww].map(i => i.key)) };
 }
 function exRow(it) {
   if (!it.ex) return "";
@@ -1550,7 +1712,27 @@ function pageDaily() {
     </details>`;
   app.querySelectorAll("[data-locked]").forEach(a => a.addEventListener("click", e => { e.preventDefault(); toast("Finish the day before this one first (or unlock all in Settings)."); }));
 }
-const DTABS = [["review", "Review"], ["sentences", "🗣 Sentences to say"], ["words", "👂 Words to recognise"], ["listen", "🎧 Conversation"], ["practice", "Practice"], ["test", "🏁 Step test"], ["dictation", "Dictation"], ["examples", "Extra examples"]];
+// The day's speaking practice: sentences out loud, then answering in the step's conversation,
+// a phrase to keep a conversation going, a few words, and weak points from earlier.
+function dayPlan(d) {
+  const sents = daySent(d), words = dayWords(d), pos = (d - 1) % 5;
+  const turns = (CTURNS[unitNr(d) - 1] || []).slice();
+  const reply = shuffle(turns).slice(0, Math.min(3, turns.length));
+  const rescue = RESCUE[(d - 1) % RESCUE.length];
+  const own = new Set([...sents, ...reply, rescue].map(i => i.key));
+  const weak = weakItems(8).filter(i => !own.has(i.key) && i.kind !== "word").slice(0, 2);
+  const L = (n, t) => `Step ${n} of 5: ${t}`;
+  return [
+    ...sents.map(it => ({ it, type: "repeat", label: L(1, "say it after me") })),
+    ...shuffle(sents).slice(0, 3).map(it => ({ it, type: "en2jp", label: L(2, "pick the right Japanese") })),
+    ...shuffle(sents).map(it => ({ it, type: "speak", label: L(3, "say it from memory") })),
+    ...reply.map(it => ({ it, type: "reply", ctx: it.ctx, label: L(4, "answer in the conversation") })),
+    { it: rescue, type: pos === 0 || boxOf(rescue) < 1 ? "repeat" : "speak", label: L(4, "keep the conversation going") },
+    ...shuffle(words).slice(0, 4).map((it, k) => ({ it, type: k % 2 ? "listen" : "jp2en", label: L(5, "recognise today's words") })),
+    ...weak.map(it => ({ it, type: it.ctx ? "reply" : "speak", ctx: it.ctx, weak: true, label: "Extra: one of your weak points" })),
+  ];
+}
+const DTABS = [["review", "Review"], ["sentences", "🗣 Sentences to say"], ["listen", "🎧 Conversation"], ["words", "👂 Words to recognise"], ["practice", "💬 Speaking practice"], ["test", "🏁 Step test"], ["dictation", "Dictation"], ["examples", "Extra examples"]];
 function pageDay(n, tab) {
   setNav("daily");
   const d = Math.max(1, Math.min(DAYS, parseInt(n, 10) || 1));
@@ -1560,11 +1742,12 @@ function pageDay(n, tab) {
   const tabs = DTABS.filter(([k]) => !(k === "review" && d === 1) && !(k === "examples" && !words.some(w => w.ex)) && !(k === "listen" && !(dayUnit(d) || {}).g) && !(k === "test" && !lastOfStep));
   if (!tab) tab = d === 1 || st.best ? "sentences" : "review";
   if (!tabs.some(([k]) => k === tab)) tab = "sentences";
-  const nextTab = { review: "sentences", sentences: "words", words: (dayUnit(d) || {}).g ? "listen" : "practice", listen: "practice" };
+  const nextTab = { review: "sentences", sentences: (dayUnit(d) || {}).g ? "listen" : "words", listen: "words", words: "practice" };
   if (lastOfStep && st.done) nextTab.practice = "test";
   app.innerHTML = `<div class="crumb"><a href="#daily">Daily lessons</a> · Day ${d} of ${DAYS}</div>
     <h1>Day ${d}${st.done ? ` <span class="medal bronze">done</span>` : ""}</h1>
-    <p class="mute">Step ${unitNr(d)}: ${esc(dayUnit(d) ? dayUnit(d).t : "")} · ${sents.length} sentences and ${words.length} words${st.best ? ` · best practice score ${st.best}%` : ""}. Finish with 70% in Practice.</p>
+    <p class="mute">Step ${unitNr(d)}: ${esc(dayUnit(d) ? dayUnit(d).t : "")} · ${sents.length} sentences and ${words.length} words${st.best ? ` · best practice score ${st.best}%` : ""}.</p>
+    ${dayUnit(d) && dayUnit(d).g ? `<p class="goal">🎯 Today's goal: take part in “${esc(dayUnit(d).g.s)}” and say ${sents.length} sentences so you're understood. Finish with 70% in Speaking practice.</p>` : `<p class="mute">Finish with 70% in Speaking practice.</p>`}
     <nav class="tabs" aria-label="Day steps">${tabs.map(([k, l]) => `<a href="#day/${d}/${k}" class="${k === tab ? "on" : ""}">${l}</a>`).join("")}</nav>
     <div id="pane"></div>
     <div class="row" style="margin-top:20px;justify-content:space-between">
@@ -1580,8 +1763,8 @@ function pageDay(n, tab) {
   if (tab === "review") {
     const r = dayReviewItems(d);
     const plan = [
-      ...r.sent.map(it => ({ it, type: boxOf(it) >= 2 ? "speak" : "en2jp", label: "Review: sentences from earlier days" })),
-      ...r.words.map((it, k) => ({ it, type: k % 2 ? "jp2en" : "listen", label: "Review: words from earlier days" })),
+      ...r.sent.map(it => r.weak.has(it.key) ? { it, type: it.ctx ? "reply" : "speak", ctx: it.ctx, label: "Review: your weak points" } : { it, type: boxOf(it) >= 2 ? "speak" : "en2jp", label: "Review: sentences from earlier days" }),
+      ...r.words.map((it, k) => ({ it, type: k % 2 ? "jp2en" : "listen", label: r.weak.has(it.key) ? "Review: your weak points" : "Review: words from earlier days" })),
     ];
     pane.innerHTML = `<p>A short warm-up with sentences and words from earlier days (spaced: 1, 2, 4, 7, 14 and 30 days back, plus anything due).</p><div id="rq"></div>`;
     runQuiz($("#rq"), plan.map(q => q.it), { plan, title: `Day ${d}: review`, next: `#day/${d}/sentences`, nextLabel: "On to today's sentences" });
@@ -1597,10 +1780,15 @@ function pageDay(n, tab) {
       <div class="list">${words.map(dayItemRow).join("")}</div>`;
     $("#playAll").addEventListener("click", () => narrate(words, { title: `Day ${d}: words` }));
   } else if (tab === "practice") {
-    const ws = shuffle(words).slice(0, 8);
-    const plan = speakPlan(sents, 4).concat(ws.map((it, k) => ({ it, type: k % 2 ? "listen" : "jp2en", label: "Step 4 of 4: recognise today's words" })));
-    runQuiz(pane, sents.concat(ws), { plan, replan: () => speakPlan(shuffle(sents), 4).concat(shuffle(words).slice(0, 8).map((it, k) => ({ it, type: k % 2 ? "listen" : "jp2en", label: "Step 4 of 4: recognise today's words" }))), title: `Day ${d}: practice`,
-      intro: `<div class="prompt" style="margin-top:0">Practice for day ${d}</div><ol><li><b>Say it after me:</b> today's sentences, with text and audio.</li><li><b>Pick the right Japanese</b> for each English sentence.</li><li><b>Say it from memory.</b> Use Hint if you get stuck.</li><li><b>Recognise words:</b> 8 of today's words.</li></ol><p class="mute small">Score 70% or more to finish the day.</p>`,
+    const plan = dayPlan(d);
+    const turns = plan.filter(q => q.type === "reply").length;
+    runQuiz(pane, plan.map(q => q.it), { plan, replan: () => dayPlan(d), title: `Day ${d}: speaking practice`,
+      intro: `<div class="prompt" style="margin-top:0">Speaking practice for day ${d}</div>
+        <p>Today's goal: say these sentences so a Japanese person understands you, and answer in a real conversation.</p>
+        <ol><li><b>Say it after me:</b> today's sentences, with text and audio.</li><li><b>Pick the right Japanese</b> for a few of them.</li><li><b>Say it from memory.</b> Use Hint if you get stuck.</li>
+        ${turns ? `<li><b>Answer in the conversation:</b> the other person speaks, you reply out loud (${turns}×).</li>` : ""}<li><b>Keep the conversation going:</b> one phrase for when you don't understand.</li><li><b>Recognise 4 words</b> from today.</li></ol>
+        ${plan.some(q => q.weak) ? `<p class="mute small">Plus a few of <a href="#weak">your weak points</a>, so they keep coming back until you know them.</p>` : ""}
+        <p class="mute small">Score 70% or more to finish the day. Small pronunciation differences are accepted.</p>`,
       onDone: finishDay, next: lastOfStep ? `#day/${d}/test` : d < DAYS ? `#day/${d + 1}` : "#daily", nextLabel: lastOfStep ? "Take the step test" : d < DAYS ? `Go to day ${d + 1}` : "Back to the overview" });
   } else if (tab === "listen") {
     paneDayListen(d, pane);
@@ -1749,7 +1937,7 @@ function paneDayListen(d, pane) {
     }
   })));
   $("#dRole").addEventListener("click", () => {
-    paneConvo(m, $("#dRP"), { next: `#day/${d}/practice`, nextLabel: "Next: Practice", onDone: () => { if (!lst.role) { lst.role = true; save(); toast("Role-play done!"); } } });
+    paneConvo(m, $("#dRP"), { next: `#day/${d}/words`, nextLabel: "Next: Words", onDone: () => { if (!lst.role) { lst.role = true; save(); toast("Role-play done!"); } } });
   });
 }
 
@@ -1808,52 +1996,153 @@ function normNumAns(s, kind) {
   if (kind === "date") { const p = s.split(/[\/\-.月日]/).filter(Boolean); return p.length >= 2 ? `${+p[0]}/${+p[1]}` : s; }
   return String(+s.replace(/[^\d]/g, "") || s);
 }
-function pageNumbers() {
+// What to learn first, per kind: the pattern and the irregular readings (from standard Japanese counting rules).
+const NUMLEARN = {
+  price: { intro: "Prices are a number plus 円 (en, yen). Learn 1–10, then hundreds and thousands. Watch the sound changes in bold.", rows: [
+    ["一〜十", "いち、に、さん、よん、ご、ろく、なな、はち、きゅう、じゅう", "1 to 10 (4 is usually yon, 7 nana, 9 kyū)"],
+    ["百", "ひゃく", "100"], ["三百", "さんびゃく", "300: hyaku becomes **byaku**"], ["六百", "ろっぴゃく", "600: **roppyaku**"], ["八百", "はっぴゃく", "800: **happyaku**"],
+    ["千", "せん", "1,000"], ["三千", "さんぜん", "3,000: sen becomes **zen**"], ["八千", "はっせん", "8,000: **hassen**"],
+    ["350円", "さんびゃくごじゅうえん", "¥350"], ["1,280円", "せんにひゃくはちじゅうえん", "¥1,280"], ["4,600円", "よんせんろっぴゃくえん", "¥4,600"]] },
+  time: { intro: "Times are hours with 時 (ji) and minutes with 分 (fun or pun). 半 (han) means half past.", rows: [
+    ["4時", "よじ", "4 o'clock: **yo**ji, not yonji"], ["7時", "しちじ", "7 o'clock: **shichi**ji"], ["9時", "くじ", "9 o'clock: **ku**ji"], ["10時半", "じゅうじはん", "10:30, half past ten"],
+    ["1分", "いっぷん", "1 minute: **ippun**"], ["3分", "さんぷん", "3 minutes: **sanpun**"], ["5分", "ごふん", "5 minutes: gofun"], ["6分", "ろっぷん", "6 minutes: **roppun**"], ["8分", "はっぷん", "8 minutes: **happun**"], ["10分", "じゅっぷん", "10 minutes: **juppun**"],
+    ["2時15分", "にじじゅうごふん", "2:15"], ["8時45分", "はちじよんじゅうごふん", "8:45"]] },
+  platform: { intro: "Platforms are a number plus 番線 (bansen). You hear them in every station announcement.", rows: [
+    ["1番線", "いちばんせん", "Platform 1"], ["4番線", "よんばんせん", "Platform 4"], ["7番線", "ななばんせん", "Platform 7"], ["9番線", "きゅうばんせん", "Platform 9"], ["14番線", "じゅうよんばんせん", "Platform 14"]] },
+  room: { intro: "Room numbers are a number plus 号室 (gōshitsu). The first digit is usually the floor.", rows: [
+    ["305号室", "さんびゃくごごうしつ", "Room 305"], ["612号室", "ろっぴゃくじゅうにごうしつ", "Room 612"], ["818号室", "はっぴゃくじゅうはちごうしつ", "Room 818"], ["1004号室", "せんよんごうしつ", "Room 1004"]] },
+  people: { intro: "Counting people uses 人. One and two are special: hitori and futari. You'll hear 何名様ですか (nanmei-sama desu ka, how many people?) in restaurants.", rows: [
+    ["1人", "ひとり", "1 person: **hitori**"], ["2人", "ふたり", "2 people: **futari**"], ["3人", "さんにん", "3 people"], ["4人", "よにん", "4 people: **yonin**"], ["7人", "ななにん", "7 people"]] },
+  date: { intro: "Months are a number plus 月 (gatsu). Days 1–10, 14, 20 and 24 have special readings: learn these by heart.", rows: [
+    ["4月", "しがつ", "April: **shi**gatsu"], ["7月", "しちがつ", "July: **shichi**gatsu"], ["9月", "くがつ", "September: **ku**gatsu"],
+    ["1日", "ついたち", "the 1st: tsuitachi"], ["2日", "ふつか", "the 2nd"], ["3日", "みっか", "the 3rd"], ["4日", "よっか", "the 4th"], ["5日", "いつか", "the 5th"], ["6日", "むいか", "the 6th"], ["7日", "なのか", "the 7th"], ["8日", "ようか", "the 8th"], ["9日", "ここのか", "the 9th"], ["10日", "とおか", "the 10th"],
+    ["14日", "じゅうよっか", "the 14th"], ["20日", "はつか", "the 20th: hatsuka"], ["24日", "にじゅうよっか", "the 24th"], ["15日", "じゅうごにち", "the 15th: regular, number + nichi"]] },
+};
+const NUM_NEED = 8, NUM_WIN = 10; // mastered = 8 of the last 10 practice answers right
+const numM = k => { const M = S.numM || (S.numM = {}); return M[k] || (M[k] = { r: [], n: 0 }); };
+const numScore = k => numM(k).r.reduce((a, b) => a + b, 0);
+const numReady = k => numM(k).r.length >= NUM_WIN && numScore(k) >= NUM_NEED;
+function numNote(k, ok) { const m = numM(k); m.r.push(ok ? 1 : 0); if (m.r.length > NUM_WIN) m.r.shift(); m.n++; save(); }
+const bold = t => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+function pageNumbers(tab) {
   setNav("toolkit");
-  if (!Array.isArray(S.numKinds) || !S.numKinds.length) S.numKinds = ["price", "time", "platform"];
-  let round = 0, right = 0, cur = null, kind = null;
-  const ROUNDS = 10;
+  const KINDS = Object.keys(NUMKINDS);
+  if (!KINDS.includes(S.numFocus)) S.numFocus = "price";
+  tab = ["learn", "practice", "test"].includes(tab) ? tab : (KINDS.some(k => numM(k).n) ? "practice" : "learn");
+  const ready = KINDS.filter(numReady);
+  const T = S.numTest || {};
   app.innerHTML = `<p class="crumb"><a href="#toolkit">Toolkit</a> › Numbers by ear</p>
     <h1>Numbers by ear</h1>
-    <p>Prices at the till, the time of your train, your platform and your room number: numbers come fast in Japan. Hear one and type it as a number. Turn on <b>Natural</b> speed once Learner feels easy.</p>
-    <div class="row" style="gap:8px;margin:10px 0">${Object.entries(NUMKINDS).map(([k, v]) => `<label class="chip"><input type="checkbox" data-kind="${k}" ${S.numKinds.includes(k) ? "checked" : ""}> ${v.label}</label>`).join("")}</div>
-    <div class="row" style="margin-bottom:12px">${speedCtl()}</div>
+    <p>Prices at the till, the time of your train, your platform and your room number: numbers come fast in Japan. First <b>learn</b> the patterns, then <b>practise</b> without a score until you know them, and only then take the <b>test</b>.</p>
+    <nav class="tabs"><a href="#numbers/learn" class="${tab === "learn" ? "on" : ""}">1. Learn</a><a href="#numbers/practice" class="${tab === "practice" ? "on" : ""}">2. Practise</a><a href="#numbers/test" class="${tab === "test" ? "on" : ""}">3. Test${ready.length ? "" : " 🔒"}</a></nav>
+    <div class="nummeters">${KINDS.map(k => { const m = numM(k), sc = numScore(k); return `<button type="button" class="nm${k === S.numFocus && tab !== "test" ? " on" : ""}" data-focus="${k}" title="${esc(NUMKINDS[k].label)}: ${sc} of the last ${m.r.length} right">
+      <span>${esc(NUMKINDS[k].label)}${numReady(k) ? " ✓" : ""}</span><i><b style="width:${100 * Math.min(sc, NUM_NEED) / NUM_NEED}%"></b></i><small>${numReady(k) ? "ready for the test" : m.r.length ? `${sc}/${NUM_NEED} needed` : "not practised yet"}</small></button>`; }).join("")}</div>
     <div id="nq"></div>`;
-  app.querySelectorAll("[data-kind]").forEach(c => c.addEventListener("change", () => {
-    S.numKinds = [...app.querySelectorAll("[data-kind]:checked")].map(x => x.dataset.kind);
-    if (!S.numKinds.length) { S.numKinds = ["price"]; app.querySelector('[data-kind="price"]').checked = true; }
-    save();
-  }));
-  const say = slow => { synth && synth.cancel(); speak(cur.kana, { rate: slow ? 0.75 : 1 }); };
+  app.querySelectorAll("[data-focus]").forEach(b => b.addEventListener("click", () => { S.numFocus = b.dataset.focus; save(); if (tab === "test") location.hash = "#numbers/practice"; else pageNumbers(tab); }));
+  const nq = $("#nq");
+  const sayK = (kana, slow) => { synth && synth.cancel(); speak(kana, { rate: slow ? 0.75 : 1 }); };
+  if (tab === "learn") {
+    const L = NUMLEARN[S.numFocus];
+    nq.innerHTML = `<div class="card"><h2 style="margin-top:0">${esc(NUMKINDS[S.numFocus].label)}</h2><p>${esc(L.intro)}</p>
+      <div class="list">${L.rows.map((r, i) => `<div class="item"><div class="row"><button class="play" data-nk="${i}" type="button" aria-label="Play">▶</button><button class="play slow" data-nks="${i}" type="button" aria-label="Play slowly">0.7×</button></div>
+        <div><div class="jpl">${esc(r[0])}</div><div class="kana">${esc(r[1])}</div><div class="en">${bold(r[2])}</div></div><span></span></div>`).join("")}</div>
+      <div class="row" style="margin-top:14px"><button class="btn blue" id="nAll" type="button">▶ Read the list aloud</button><a class="btn" href="#numbers/practice">Next: practise ${esc(NUMKINDS[S.numFocus].label.toLowerCase())} →</a></div></div>`;
+    nq.querySelectorAll("[data-nk]").forEach(b => b.addEventListener("click", () => sayK(L.rows[+b.dataset.nk][1])));
+    nq.querySelectorAll("[data-nks]").forEach(b => b.addEventListener("click", () => sayK(L.rows[+b.dataset.nks][1], true)));
+    $("#nAll").addEventListener("click", async e => { const b = e.target; for (const r of L.rows) { if (!document.contains(b)) break; await speak(r[1]); await sleep(700); } });
+    return;
+  }
+  if (tab === "practice") {
+    const kind = S.numFocus;
+    let cur = null;
+    const ask = (same) => {
+      if (!same) cur = NUMKINDS[kind].gen();
+      const m = numM(kind), sc = numScore(kind);
+      nq.innerHTML = `<div class="card">
+        <div class="prog"><span>Practise: ${esc(NUMKINDS[kind].label)} · no score, take your time</span><span>${numReady(kind) ? "✓ ready for the test" : `${sc} of ${NUM_NEED} needed (last ${NUM_WIN})`}</span></div>
+        <div class="row" style="margin:8px 0">${speedCtl()}</div>
+        <div class="prompt">What number do you hear?${same ? " (once more)" : ""}</div>
+        <div class="row"><button class="play" id="nPl" type="button" aria-label="Play">▶</button><button class="play slow" id="nPs" type="button" aria-label="Play slowly">0.7×</button><button class="btn ghost small" id="nKana" type="button">Show the kana</button></div>
+        <div id="nKb" class="kana" hidden style="margin-top:8px">${esc(cur.kana)}</div>
+        <form id="nF" class="row" style="margin-top:14px;gap:8px"><input id="nIn" type="text" inputmode="${kind === "time" || kind === "date" ? "text" : "numeric"}" autocomplete="off" placeholder="${esc(NUMKINDS[kind].hint)}" aria-label="${esc(NUMKINDS[kind].hint)}" style="max-width:260px"><button class="btn" type="submit">Check</button><button class="btn ghost" id="nGive" type="button">Show answer</button></form>
+        <div id="nFb"></div>
+        <p class="mute small" style="margin-top:12px">Every answer without help counts toward mastery. With ${NUM_NEED} of your last ${NUM_WIN} right, the test for ${esc(NUMKINDS[kind].label.toLowerCase())} opens. <a href="#numbers/learn">Look at the patterns again</a></p></div>`;
+      let helped = false;
+      $("#nPl").addEventListener("click", () => sayK(cur.kana));
+      $("#nPs").addEventListener("click", () => sayK(cur.kana, true));
+      $("#nKana").addEventListener("click", e => { helped = true; $("#nKb").hidden = false; e.target.remove(); });
+      const done = ok => {
+        const wasReady = numReady(kind);
+        if (!same) numNote(kind, ok && !helped);
+        $("#nF").querySelectorAll("input,button").forEach(x => x.disabled = true);
+        $("#nFb").innerHTML = `<div class="feedback ${ok ? "good" : "bad"}"><b>${ok ? (helped ? "Correct, with the kana as help." : "Correct!") : "The answer was " + esc(cur.ans)}</b>
+          <div class="big-jp" style="font-size:26px">${esc(cur.jp)}</div><div class="mute">${esc(cur.kana)} · ${esc(cur.en)}</div>
+          <div class="row" style="margin-top:10px"><button class="btn" id="nNx" type="button">Next number</button>${ok ? "" : `<button class="btn ghost" id="nSame" type="button">Try this one again</button>`}<button class="btn ghost" id="nRe" type="button">▶ Hear it again</button></div></div>`;
+        if (!ok) sayK(cur.kana, true);
+        $("#nNx").addEventListener("click", () => ask(false)); $("#nRe").addEventListener("click", () => sayK(cur.kana));
+        const sm = $("#nSame"); sm && sm.addEventListener("click", () => ask(true));
+        $("#nNx").focus();
+        if (!wasReady && numReady(kind)) { toast(`${NUMKINDS[kind].label}: ready for the test!`); app.querySelector(`[data-focus="${kind}"] small`).textContent = "ready for the test"; }
+      };
+      $("#nF").addEventListener("submit", e => { e.preventDefault(); const v = $("#nIn").value; if (!v.trim()) return; done(normNumAns(v, kind) === cur.ans); });
+      $("#nGive").addEventListener("click", () => { helped = true; done(false); });
+      $("#nIn").focus();
+      setTimeout(() => sayK(cur.kana), 250);
+    };
+    ask(false);
+    return;
+  }
+  // test: only the kinds you have mastered in practice
+  if (!ready.length) {
+    nq.innerHTML = `<div class="card center"><p style="font-size:30px;margin:0">🔒</p><p><b>The test opens once you know at least one kind of number.</b></p>
+      <p class="mute">Practise until you have ${NUM_NEED} of your last ${NUM_WIN} answers right without help. The bars above show how close you are.</p><a class="btn" href="#numbers/practice">Practise ${esc(NUMKINDS[S.numFocus].label.toLowerCase())}</a></div>`;
+    return;
+  }
+  const ROUNDS = 10;
+  let kinds = ready.slice(), round = 0, right = 0, cur = null, kind = null, plays = 0;
+  const misses = {};
+  const intro = () => {
+    nq.innerHTML = `<div class="card"><div class="prompt" style="margin-top:0">Test: ${ROUNDS} numbers at natural speed</div>
+      <p>No hints and no slow button, like at a real till or station. You can play each number twice.${T.best != null ? ` <span class="mute">Best so far: ${T.best} / ${ROUNDS}</span>` : ""}</p>
+      <div class="row" style="gap:8px;margin:10px 0">${ready.map(k => `<label class="chip"><input type="checkbox" data-tk="${k}" checked> ${esc(NUMKINDS[k].label)}</label>`).join("")}</div>
+      ${KINDS.length > ready.length ? `<p class="mute small">Not in the test yet (practise first): ${KINDS.filter(k => !ready.includes(k)).map(k => esc(NUMKINDS[k].label)).join(", ")}.</p>` : ""}
+      <button class="btn" id="tGo" type="button">Start the test</button></div>`;
+    $("#tGo").addEventListener("click", () => { kinds = [...nq.querySelectorAll("[data-tk]:checked")].map(x => x.dataset.tk); if (!kinds.length) { toast("Pick at least one."); return; } ask(); });
+  };
+  const play = () => { if (plays >= 2) { toast("Twice is the limit in the test."); return; } plays++; synth && synth.cancel(); speak(cur.kana, { rate: 1.05 }); };
   const ask = () => {
     if (round >= ROUNDS) {
-      $("#nq").innerHTML = `<div class="card center"><div class="result-big">${right} / ${ROUNDS}</div><p>${right >= 8 ? "Your ear for numbers is good. Try Natural speed next." : "Numbers take practice. Play another round, or switch to Slow."}</p><button class="btn" id="nAgain" type="button">Another round</button></div>`;
-      $("#nAgain").addEventListener("click", () => { round = 0; right = 0; ask(); });
+      T.best = Math.max(T.best || 0, right); T.last = right; T.at = Date.now(); S.numTest = T; save();
+      const weak = Object.keys(misses);
+      nq.innerHTML = `<div class="card center"><div class="result-big">${right} / ${ROUNDS}</div><p>${right >= 8 ? "You understand numbers like in real life. すばらしい！" : "Not there yet. Practise the kinds below a bit more and try again."}</p>
+        ${weak.length ? `<p class="mute">Went wrong: ${weak.map(k => `${esc(NUMKINDS[k].label)} (${misses[k]}×)`).join(", ")}. These count as practice answers too, so they come back in Practise.</p>` : ""}
+        <div class="row" style="justify-content:center"><button class="btn ghost" id="nAgain" type="button">Test again</button>${weak.length ? `<a class="btn" href="#numbers/practice" id="nFix">Practise ${esc(NUMKINDS[weak[0]].label.toLowerCase())}</a>` : ""}</div></div>`;
+      $("#nAgain").addEventListener("click", () => { round = 0; right = 0; Object.keys(misses).forEach(k => delete misses[k]); ask(); });
+      const fx = $("#nFix"); fx && fx.addEventListener("click", () => { S.numFocus = weak[0]; save(); });
       return;
     }
-    kind = S.numKinds[rnd(0, S.numKinds.length - 1)]; cur = NUMKINDS[kind].gen();
-    $("#nq").innerHTML = `<div class="card">
-      <div class="prog"><span>${NUMKINDS[kind].label}</span><span>${round + 1} / ${ROUNDS}</span></div><div class="prog-bar"><i style="width:${100 * round / ROUNDS}%"></i></div>
+    kind = kinds[rnd(0, kinds.length - 1)]; cur = NUMKINDS[kind].gen(); plays = 0;
+    nq.innerHTML = `<div class="card">
+      <div class="prog"><span>Test · ${esc(NUMKINDS[kind].label)}</span><span>${round + 1} / ${ROUNDS}</span></div><div class="prog-bar"><i style="width:${100 * round / ROUNDS}%"></i></div>
       <div class="prompt">What number do you hear?</div>
-      <div class="row"><button class="play" id="nPl" type="button" aria-label="Play">▶</button><button class="play slow" id="nPs" type="button" aria-label="Play slowly">0.7×</button></div>
-      <form id="nF" class="row" style="margin-top:14px;gap:8px"><input id="nIn" type="text" inputmode="${kind === "time" || kind === "date" ? "text" : "numeric"}" autocomplete="off" placeholder="${esc(NUMKINDS[kind].hint)}" aria-label="${esc(NUMKINDS[kind].hint)}" style="max-width:260px"><button class="btn" type="submit">Check</button><button class="btn ghost" id="nGive" type="button">Show answer</button></form>
+      <div class="row"><button class="play" id="nPl" type="button" aria-label="Play">▶</button></div>
+      <form id="nF" class="row" style="margin-top:14px;gap:8px"><input id="nIn" type="text" inputmode="${kind === "time" || kind === "date" ? "text" : "numeric"}" autocomplete="off" placeholder="${esc(NUMKINDS[kind].hint)}" aria-label="${esc(NUMKINDS[kind].hint)}" style="max-width:260px"><button class="btn" type="submit">Check</button></form>
       <div id="nFb"></div></div>`;
-    $("#nPl").addEventListener("click", () => say(false));
-    $("#nPs").addEventListener("click", () => say(true));
+    $("#nPl").addEventListener("click", play);
     const done = ok => {
-      round++; if (ok) right++;
+      round++; if (ok) right++; else misses[kind] = (misses[kind] || 0) + 1;
+      numNote(kind, ok);
       $("#nF").querySelectorAll("input,button").forEach(x => x.disabled = true);
       $("#nFb").innerHTML = `<div class="feedback ${ok ? "good" : "bad"}"><b>${ok ? "Correct!" : "The answer was " + esc(cur.ans)}</b>
         <div class="big-jp" style="font-size:26px">${esc(cur.jp)}</div><div class="mute">${esc(cur.kana)} · ${esc(cur.en)}</div>
-        <div class="row" style="margin-top:10px"><button class="btn" id="nNx" type="button">Next</button><button class="btn ghost" id="nRe" type="button">▶ Hear it again</button></div></div>`;
-      $("#nNx").addEventListener("click", ask); $("#nRe").addEventListener("click", () => say(false)); $("#nNx").focus();
+        <div class="row" style="margin-top:10px"><button class="btn" id="nNx" type="button">Next</button></div></div>`;
+      $("#nNx").addEventListener("click", ask); $("#nNx").focus();
     };
     $("#nF").addEventListener("submit", e => { e.preventDefault(); const v = $("#nIn").value; if (!v.trim()) return; done(normNumAns(v, kind) === cur.ans); });
-    $("#nGive").addEventListener("click", () => done(false));
     $("#nIn").focus();
-    setTimeout(() => say(false), 250);
+    setTimeout(play, 250);
   };
-  ask();
+  intro();
 }
 
 // ---------- signs: recognise the Japanese you see around you ----------
@@ -2099,6 +2388,57 @@ function phoneTab(p) {
   document.querySelectorAll("[data-ptab]").forEach(a => a.classList.toggle("on", a.dataset.ptab === k));
   const tb = $("#tbBadge"); if (tb) { const n = dueItems().length; tb.textContent = n ? (n > 99 ? "99+" : n) : ""; }
 }
+// ---------- weak points: found automatically from your answers ----------
+const TYPENAME = { listen: "Understanding by ear", jp2en: "Reading the meaning", en2jp: "Picking the right Japanese", repeat: "Saying it after the voice", speak: "Saying it from memory", reply: "Answering in a conversation" };
+function soundPool(k) {
+  const re = SOUNDS[k].re, upto = nextDay() + 2;
+  const pool = SITEMS.filter(i => i.day <= upto && re.test(norm(i.kana))).concat(ITEMS.filter(i => i.kind === "phrase" && isSeen(i) && re.test(norm(i.kana))), RESCUE.filter(i => re.test(norm(i.kana))));
+  return shuffle(pool).sort((a, b) => a.kana.length - b.kana.length).slice(0, 12);
+}
+function deepPlan(list) {
+  // three passes per item: hear it, say it after the voice, then say it from memory (or answer in the conversation)
+  return [
+    ...list.map(it => ({ it, type: it.kind === "word" ? "jp2en" : "listen", label: "Pass 1 of 3: hear it and understand it" })),
+    ...list.map(it => ({ it, type: "repeat", label: "Pass 2 of 3: say it after me" })),
+    ...shuffle(list).map(it => ({ it, type: it.ctx ? "reply" : "speak", ctx: it.ctx, label: "Pass 3 of 3: say it on your own" })),
+  ];
+}
+function pageWeak(a) {
+  setNav("review");
+  const W = weakState(), items = weakItems(40), sounds = Object.entries(W.sounds).filter(([k]) => SOUNDS[k]).sort((x, y) => y[1].n - x[1].n);
+  const nums = Object.keys(NUMKINDS).filter(k => numM(k).r.length >= 3 && !numReady(k) && numScore(k) < numM(k).r.length * 0.8);
+  const types = Object.entries(W.types).filter(([k, v]) => TYPENAME[k] && v.length >= 5).map(([k, v]) => [k, Math.round(100 * v.reduce((x, y) => x + y, 0) / v.length), v.length]).sort((x, y) => x[1] - y[1]);
+  const prog = o => `<span class="wdots" title="${o.ok || 0} of 3 correct in a row">${[0, 1, 2].map(i => `<i class="${i < (o.ok || 0) ? "on" : ""}"></i>`).join("")}</span>`;
+  const empty = !items.length && !sounds.length && !nums.length;
+  app.innerHTML = `<p class="crumb"><a href="#review">Review</a> › Weak points</p>
+    <h1>Your weak points</h1>
+    <p>The app keeps track of what goes wrong: words and sentences, sounds the microphone didn't catch, kinds of numbers and types of exercise. They come back automatically in your daily review and daily lessons until you know them. Something counts as mastered after <b>3 correct answers in a row</b>, spread over at least two days.${W.mastered ? ` <span class="tag" style="background:var(--okSoft);color:var(--ok)">${W.mastered} mastered so far</span>` : ""}</p>
+    ${empty ? `<div class="card center"><p><b>No weak points right now.</b></p><p class="mute">Do a daily lesson or a review: anything that goes wrong shows up here.</p><a class="btn" href="#today">Back to Today</a></div>` : ""}
+    <div id="wq"></div>
+    ${items.length ? `<h2>Words and sentences (${items.length})</h2>
+      <div class="row" style="margin:8px 0"><button class="btn" id="wGo" type="button">Practise my ${Math.min(6, items.length)} weakest in depth</button></div>
+      <div class="list">${items.map(it => { const o = W.items[it.key]; return `<div class="item"><div class="row"><button class="play" data-say="${esc(it.key)}" type="button" aria-label="Play">▶</button><button class="play slow" data-say-slow="${esc(it.key)}" type="button" aria-label="Play slowly">0.7×</button></div>
+        <div><div class="jpl">${esc(it.jp)}</div><div class="ro">${esc(it.romaji)}</div><div class="en">${esc(it.en)}${it.ctx ? ` <span class="tag">answer to: ${esc(it.ctx.jp)}</span>` : ""}</div></div>
+        <div class="center small mute">${o.n}× wrong<br>${prog(o)}</div></div>`; }).join("")}</div>` : ""}
+    ${sounds.length ? `<h2>Sounds to work on</h2><p class="mute">Found by comparing what the microphone heard with the target sentence.</p>
+      <div class="rules">${sounds.map(([k, o]) => `<div class="card rule"><h3 style="margin-top:0">${esc(SOUNDS[k].name)} ${prog(o)}</h3><p>${esc(SOUNDS[k].tip)}</p><p class="mute small">Missed ${o.n}×</p>
+        <button class="btn ghost small" data-snd="${k}" type="button">Practise this sound</button></div>`).join("")}</div>` : ""}
+    ${nums.length ? `<h2>Numbers</h2><p>These kinds of numbers often go wrong: ${nums.map(k => `<a href="#numbers/practice" data-nf="${k}">${esc(NUMKINDS[k].label)}</a>`).join(", ")}.</p>` : ""}
+    ${types.length ? `<h2>By type of exercise</h2><p class="mute">Your last answers per type. The lowest one is where extra practice helps most.</p>
+      <div class="hbars">${types.map(([k, pc, n]) => `<div class="hbar" title="${esc(TYPENAME[k])}: ${pc}% right over the last ${n}"><span class="hb-label">${esc(TYPENAME[k])}</span><span class="hb-track"><i style="width:${pc}%"></i></span><span class="hb-val">${pc}%</span></div>`).join("")}</div>
+      ${types[0][1] < 70 ? `<p>Tip: “${esc(TYPENAME[types[0][0]])}” is your hardest part right now. ${/speak|reply|repeat/.test(types[0][0]) ? "Try the role-play in today's lesson and the Pronunciation lab." : "Try Dictation and the conversation in today's lesson with the text hidden."}</p>` : ""}` : ""}`;
+  app.querySelectorAll("[data-nf]").forEach(x => x.addEventListener("click", () => { S.numFocus = x.dataset.nf; save(); }));
+  const wq = $("#wq");
+  const run = (list, title) => { const plan = deepPlan(list); wq.scrollIntoView({ block: "start" }); runQuiz(wq, list, { plan, replan: l => deepPlan(l), title, next: "#weak", nextLabel: "Back to weak points" }); };
+  const go = $("#wGo"); go && go.addEventListener("click", () => run(items.slice(0, 6), "Weak points"));
+  app.querySelectorAll("[data-snd]").forEach(b => b.addEventListener("click", () => {
+    const k = b.dataset.snd, pool = soundPool(k).slice(0, 5);
+    if (!pool.length) { toast("No sentences with this sound yet."); return; }
+    const plan = [...pool.map(it => ({ it, type: "repeat", label: `${SOUNDS[k].name}: say it after me` })), ...shuffle(pool).map(it => ({ it, type: "speak", label: `${SOUNDS[k].name}: say it from memory` }))];
+    wq.innerHTML = ""; wq.scrollIntoView({ block: "start" });
+    runQuiz(wq, pool, { plan, title: SOUNDS[k].name, intro: `<div class="prompt" style="margin-top:0">${esc(SOUNDS[k].name)}</div><p>${esc(SOUNDS[k].tip)}</p><p class="mute small">${pool.length} sentences with this sound: first after the voice, then on your own.</p>`, next: "#weak", nextLabel: "Back to weak points" });
+  }));
+}
 function greet() { const h = new Date().getHours(); return h < 11 ? ["おはようございます", "Good morning"] : h < 18 ? ["こんにちは", "Good afternoon"] : ["こんばんは", "Good evening"]; }
 function pageToday() {
   setNav("today");
@@ -2114,13 +2454,14 @@ function pageToday() {
     <a class="tcard main" href="#day/${nd}">
       <span class="k">Today's lesson · day ${nd} of ${DAYS}</span>
       <b class="t">Step ${unitNr(nd)}: ${esc(u ? u.t : "")}</b>
-      ${first ? `<span class="jp big">${esc(first.jp)}</span><span class="sub">${esc(first.en)} … +4 sentences, ${DPER} words and a conversation</span>` : ""}
+      ${first ? `<span class="jp big">${esc(first.jp)}</span><span class="sub">${esc(first.en)} … ${u && u.g ? `Conversation: ${esc(u.g.s)} · ` : ""}5 sentences to say, ${DPER} words to recognise</span>` : ""}
       <span class="go">${dsn.best ? "Continue" : "Start"} day ${nd} →</span>
     </a>
     <div class="tgrid">
       <a class="tcard" href="#review"><span class="k">Daily review</span><b class="n">${due}</b><span class="sub">${due ? "due now · a few minutes" : "nothing due, well done"}</span></a>
       <a class="tcard" href="#m/${esc(cur.id)}/${cur.nr > 1 && cs.warm !== dayKey(Date.now()) ? "warmup" : "learn"}"><span class="k">Module ${cur.nr}</span><b class="t2">${esc(cur.title)}</b><span class="sub">${cs.listen || cs.speak ? "Continue" : "Start"} →</span></a>
     </div>
+    ${(() => { const W = weakState(), n = weakItems(99).length, ns = Object.keys(W.sounds).length; return n || ns ? `<a class="tcard weakcard" href="#weak"><span class="k">Your weak points</span><b class="t2">${n} to practise${ns ? ` · ${ns} sound${ns > 1 ? "s" : ""}` : ""}</b><span class="sub">Found from your answers. They also come back in your lessons →</span></a>` : ""; })()}
     ${climbViz(true)}
     <h2 class="th">Quick practice</h2>
     <div class="quick">${quick.map(([h, ic, l]) => `<a href="${h}"><span class="qi">${ic}</span><span>${l}</span></a>`).join("")}</div>
@@ -2132,7 +2473,7 @@ function pageMore() {
   if (!isPhone()) { location.replace("#toolkit"); return; }
   const rows = [
     ["Learn", [["#words", "語", "Words", "Search all words and phrases"], ["#loan", "カ", "Loanwords", "Katakana words from English"], ["#narrator", "▶", "Narrator", "Hands-free listening"]]],
-    ["Practise", [["#signs", "止", "Read the signs", "39 real signs with a quiz"], ["#numbers", "¥", "Numbers by ear", "Prices, times, platforms"], ["#dictation", "✎", "Dictation", "Hear it, type it"], ["#lab", "🎙", "Pronunciation lab", "Record and compare"], ["#kana/hira", "あ", "Kana chart", "Hiragana and katakana"]]],
+    ["Practise", [["#signs", "止", "Read the signs", "39 real signs with a quiz"], ["#numbers", "¥", "Numbers by ear", "Prices, times, platforms"], ["#dictation", "✎", "Dictation", "Hear it, type it"], ["#lab", "🎙", "Pronunciation lab", "Record and compare"], ["#weak", "⚑", "Weak points", "What often goes wrong, with practice"], ["#kana/hira", "あ", "Kana chart", "Hiragana and katakana"]]],
     ["On the trip", [["#card", "🗂", "Survival card", "30 phrases and emergency numbers"], ["#map", "🗾", "Map", "Places from the course"]]],
     ["You", [["#progress", "▦", "Progress", "Streak and memory levels"], ["#settings", "⚙", "Settings", "Voices, speed, trip date"], ["#resources", "↗", "Resources", "Free courses and links"], ["#phone", "📱", "On every device", "Install, offline, voices"]]],
   ];
@@ -2160,11 +2501,12 @@ function route() {
   else if (p === "map") pageMap(a);
   else if (p === "daily") pageDaily();
   else if (p === "day") pageDay(a, b);
-  else if (p === "numbers") pageNumbers();
+  else if (p === "numbers") pageNumbers(a);
   else if (p === "signs") pageSigns(a);
   else if (p === "phone") pagePhone();
   else if (p === "loan") pageLoan(a);
   else if (p === "today") pageToday();
+  else if (p === "weak") pageWeak(a);
   else if (p === "more") pageMore();
   else pageHome();
   window.scrollTo(0, 0);

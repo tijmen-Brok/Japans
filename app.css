@@ -407,6 +407,31 @@ svg.climb{width:100%;max-width:720px;margin:0 auto;height:auto;display:block;bor
 /* Today on wide screens */
 body:not(.phone) .today{max-width:860px;margin:0 auto}
 body:not(.phone) .quick{grid-template-columns:repeat(6,1fr)}
+/* test build label */
+.env-test .brand::after{content:"TEST";margin-left:8px;background:#f6c700;color:#111;font-size:12px;font-weight:800;padding:2px 8px;border-radius:6px;letter-spacing:.06em}
+
+/* heard vs target, numbers mastery, weak points */
+.diff{margin:10px auto 4px;max-width:520px;text-align:left;font-size:15px;display:grid;gap:4px}
+.diff>div{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.diff .k{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);min-width:52px}
+.diff .jp{font-size:19px;word-break:break-all}
+.diff mark{background:none;color:inherit;border-radius:3px;padding:0 1px}
+.diff mark.miss{background:var(--warnSoft);color:var(--red);text-decoration:underline wavy;text-underline-offset:4px;font-weight:700}
+.diff mark.extra{color:var(--mute);text-decoration:line-through}
+.diff .dtip{margin-top:4px;font-size:14px;color:var(--ink)}
+.feedback.good.almost{background:var(--okSoft);border-left:4px solid var(--warn)}
+.nummeters{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:12px 0 16px}
+.nm{display:flex;flex-direction:column;gap:4px;text-align:left;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);font:inherit;cursor:pointer}
+.nm.on{border-color:var(--ai);box-shadow:0 0 0 2px var(--ai) inset}
+.nm span{font-weight:600}
+.nm i{display:block;height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.nm i b{display:block;height:100%;background:var(--ok);border-radius:3px}
+.nm small{color:var(--mute);font-size:12px}
+.wdots{display:inline-flex;gap:3px;vertical-align:middle}
+.wdots i{width:9px;height:9px;border-radius:50%;border:1.5px solid var(--ok)}
+.wdots i.on{background:var(--ok)}
+.chat.ctx{max-width:520px;margin:10px auto 0;text-align:left}
+.tcard.weakcard{border-left:4px solid var(--warn)}
 
 /* == generated fallback for light-dark() == Safari before 17.5 and older browsers */
 @supports not (color: light-dark(red, red)) {

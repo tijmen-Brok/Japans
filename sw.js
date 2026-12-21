@@ -1,5 +1,5 @@
-// Offline support: keeps a copy of the app on the device. Version cae8eea5a3
-const CACHE = "jp-trip-cae8eea5a3";
+// Offline support: keeps a copy of the app on the device. Version eaa54f1a16
+const CACHE = "jp-trip-eaa54f1a16";
 const FILES = ["./","index.html","manifest.webmanifest","icons/icon-192.png","icons/icon-512.png","app.js","app.css","core.js","modules/advanced-1.js","modules/advanced-2.js","modules/advanced-3.js","modules/advanced-4.js","modules/advanced-5.js","modules/basics-1.js","modules/basics-2.js","modules/basics-3.js","modules/basics-4.js","modules/basics-5.js","modules/daily-sentences.js","modules/daily-words.js","modules/loanwords.js","modules/my-modules.js"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
