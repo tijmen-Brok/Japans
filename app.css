@@ -433,6 +433,14 @@ body:not(.phone) .quick{grid-template-columns:repeat(6,1fr)}
 .chat.ctx{max-width:520px;margin:10px auto 0;text-align:left}
 .tcard.weakcard{border-left:4px solid var(--warn)}
 
+.chip.on{border-color:var(--ai);background:var(--panel);font-weight:600}
+a.chip{color:var(--ink);text-decoration:none}
+.sotd{display:flex;gap:16px;align-items:center;margin-top:18px;flex-wrap:wrap}
+.sotd-pic{width:140px;flex:none}
+.sotd-pic svg{width:100%;height:auto}
+.sotd .k{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+.card.extras{margin-top:22px}
+
 /* == generated fallback for light-dark() == Safari before 17.5 and older browsers */
 @supports not (color: light-dark(red, red)) {
 :root{--bg:#ffffff;--panel:#f5f3ef;--line:#e2ddd4;--ink:#1b1b1f;--mute:#5d5b57;--red:#d23a22;--redSoft:#fbe7e2;--ok:#1f7a4d;--okSoft:#e2f4ea;--warn:#a86400;--warnSoft:#fff1d9}

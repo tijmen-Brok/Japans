@@ -123,7 +123,7 @@ function unlocked(m) {
   return mst(prev.id).done || mst(m.id).done;
 }
 function currentModule() { return MODS.find(m => !mst(m.id).done && unlocked(m)) || MODS[MODS.length - 1]; }
-function dueItems() { return ITEMS.concat(DWORDS, SITEMS, LITEMS).filter(isDue).sort((a, b) => S.items[a.key].due - S.items[b.key].due || boxOf(a) - boxOf(b)); }
+function dueItems() { return ITEMS.concat(DWORDS, SITEMS, LITEMS, typeof CITEMS === "undefined" ? [] : CITEMS).filter(isDue).sort((a, b) => S.items[a.key].due - S.items[b.key].due || boxOf(a) - boxOf(b)); }
 function updateBadge() { const n = dueItems().length; $("#dueBadge").textContent = n ? String(n) : ""; }
 
 // ---------- speech: text to speech ----------
@@ -588,7 +588,8 @@ function pageModule(id, tab) {
   if (tab === "learn") paneLearn(m, pane);
   else if (tab === "warmup") runQuiz(pane, warmupItems(m), { types: ["listen", "speak", "en2jp"], title: "Warm-up: earlier lessons", onDone: () => { st.warm = dayKey(Date.now()); save(); }, next: `#m/${m.id}/learn`, nextLabel: "Go to the new lesson" });
   else if (tab === "listen") runQuiz(pane, quizPool(m, 10), { types: ["listen", "listen", "jp2en"], title: "Listen: Japanese → English", onDone: sc => { st.listen = Math.max(st.listen, sc); checkDone(m); }, next: `#m/${m.id}/speak`, nextLabel: "Next: Speak" });
-  else if (tab === "speak") { const pool = quizPool(m, 6); runQuiz(pane, pool, { plan: speakPlan(pool), replan: speakPlan, title: "Speak", intro: SPEAK_INTRO, onDone: sc => { st.speak = Math.max(st.speak, sc); checkDone(m); }, next: m.dialogue ? `#m/${m.id}/convo` : (MODS[MODS.indexOf(m)+1] ? `#m/${MODS[MODS.indexOf(m)+1].id}/warmup` : "#home"), nextLabel: m.dialogue ? "Next: Conversation" : (MODS[MODS.indexOf(m)+1] ? "Next module" : "Back to the course") }); }
+  else if (tab === "speak") { const pool = quizPool(m, 6); const wx = () => weakItems(6).filter(i => i.mod !== m && i.kind !== "word").slice(0, 2).map(it => ({ it, type: it.ctx ? "reply" : "speak", ctx: it.ctx, label: "Extra: one of your weak points" }));
+    runQuiz(pane, pool, { plan: speakPlan(pool).concat(wx()), replan: l => speakPlan(l).concat(wx()), title: "Speak", intro: SPEAK_INTRO, onDone: sc => { st.speak = Math.max(st.speak, sc); checkDone(m); }, next: m.dialogue ? `#m/${m.id}/convo` : (MODS[MODS.indexOf(m)+1] ? `#m/${MODS[MODS.indexOf(m)+1].id}/warmup` : "#home"), nextLabel: m.dialogue ? "Next: Conversation" : (MODS[MODS.indexOf(m)+1] ? "Next module" : "Back to the course") }); }
   else if (tab === "convo") paneConvo(m, pane);
   else if (tab === "narrate") paneNarrateModule(m, pane);
   else paneLearn(m, pane);
@@ -602,6 +603,44 @@ function checkDone(m) {
   } else save();
 }
 
+// Tools that fit a module's topic, with a short speaking round of the matching extras
+const MOD_EXTRAS = [
+  [/number|money|pay|shop|konbini|market|souvenir|sweets|kudasai|coffee|caf|drink|order|restaurant|izakaya|lunch|food|ingredient|menu/i, ["count", "price"]],
+  [/train|station|shinkansen|subway|transfer|ticket|taxi|bus|direction|temple|toilet|where|exit|museum/i, ["signs", "platform", "time"]],
+  [/hotel|ryokan|onsen|book|reserv|phone/i, ["nights", "room", "date", "signs"]],
+  [/time|clock|hours|days|dates|plan|weather/i, ["time", "date"]],
+  [/help|fast|japanese|react|listen|story|chat|meet|introduc|hostel|netherlands|hobb|friend|casual/i, ["rescue"]],
+  [/cloth|jacket|describ|pottery|like|favourite|compar/i, ["loan"]],
+];
+function modExtras(m) {
+  const t = m.title + " " + (m.goal || ""), set = new Set();
+  MOD_EXTRAS.forEach(([re, ks]) => { if (re.test(t)) ks.forEach(k => set.add(k)); });
+  if (!set.size) set.add("rescue");
+  return [...set];
+}
+const EXTRA_LINK = {
+  count: ["#count", "数", "Counting", "hitotsu, futatsu, 2 beers, 2 tickets"], nights: ["#count/practice/8", "泊", "Counting nights", "ippaku, nihaku, sanpaku"],
+  price: ["#numbers/practice", "¥", "Prices by ear", "catch the amount at the till"], platform: ["#numbers/practice", "番", "Platforms by ear", "ichi-bansen, ni-bansen"],
+  time: ["#numbers/practice", "時", "Times by ear", "train times and opening hours"], room: ["#numbers/practice", "室", "Room numbers by ear", "your room at check-in"],
+  date: ["#numbers/practice", "日", "Dates by ear", "check-in and booking dates"], signs: ["#signs", "止", "Read the signs", "exits, toilets, push and pull"],
+  rescue: ["#weak", "？", "Keep the conversation going", "when you don't understand"], loan: ["#loan", "カ", "Loanwords", "katakana words from English"],
+};
+const NUMFOCUS = { price: "price", platform: "platform", time: "time", room: "room", date: "date" };
+function extrasItems(m) {
+  const ks = modExtras(m), out = [];
+  if (ks.includes("count")) out.push(...weakFirst(CITEMS.filter(i => [2, 10].includes(i.grp))).slice(0, 3));
+  if (ks.includes("nights")) out.push(...CITEMS.filter(i => i.grp === 8).slice(0, 2), ...CITEMS.filter(i => i.grp === 10 && /泊|二人/.test(i.jp)));
+  if (ks.includes("rescue")) out.push(...weakFirst(RESCUE).slice(0, 3));
+  if (ks.includes("loan")) out.push(...weakFirst(LITEMS).slice(0, 2));
+  if (!out.length) out.push(...weakFirst(RESCUE).slice(0, 3));
+  return [...new Map(out.map(i => [i.key, i])).values()].slice(0, 5);
+}
+function extrasCard(m) {
+  const ks = modExtras(m);
+  return `<div class="card extras"><h3 style="margin-top:0">Handy for this module</h3>
+    <div class="mlist">${ks.map(k => EXTRA_LINK[k]).filter(Boolean).map(([h, ic, l, dsc], n) => `<a href="${h}" data-nfx="${ks[n]}"><span class="qi">${ic}</span><span><b>${l}</b><small>${dsc}</small></span><span class="chev">›</span></a>`).join("")}</div>
+    <div class="row" style="margin-top:10px"><button class="btn small" id="xGo" type="button">🗣 Quick speaking round with these extras</button></div><div id="xq"></div></div>`;
+}
 function paneLearn(m, pane) {
   pane.innerHTML = `
     <p class="goal"><b>Goal:</b> ${esc(m.goal || "")}</p>
@@ -610,8 +649,16 @@ function paneLearn(m, pane) {
     <div class="row" style="margin:18px 0"><button class="btn blue" id="playAll" type="button">▶ Read everything aloud</button>
     <a class="btn ghost" href="#m/${esc(m.id)}/listen">Start the Listen quiz</a></div>
     ${m.words.length ? `<h2>Words</h2><div class="list">${m.items.filter(i => i.kind === "word").map(itemRow).join("")}</div>` : ""}
-    <h2>Phrases</h2><div class="list">${m.items.filter(i => i.kind === "phrase").map(itemRow).join("")}</div>`;
+    <h2>Phrases</h2><div class="list">${m.items.filter(i => i.kind === "phrase").map(itemRow).join("")}</div>
+    ${extrasCard(m)}`;
   $("#playAll").addEventListener("click", () => narrate(m.items, { title: m.title }));
+  pane.querySelectorAll("[data-nfx]").forEach(a => a.addEventListener("click", () => { const k = NUMFOCUS[a.dataset.nfx]; if (k) { S.numFocus = k; save(); } }));
+  $("#xGo").addEventListener("click", () => {
+    const list = extrasItems(m), num = modExtras(m).find(k => NUMFOCUS[k]);
+    const plan = [...list.map(it => ({ it, type: "repeat", label: "Extras: say it after me" })), ...shuffle(list).map(it => ({ it, type: "speak", label: "Extras: say it on your own" })),
+      ...(num ? [{ it: list[0], type: "num", kind: NUMFOCUS[num], label: "Extras: catch the number" }] : [])];
+    runQuiz($("#xq"), list, { plan, title: "Extras", next: `#m/${m.id}/listen`, nextLabel: "On to the Listen quiz" });
+  });
   m.items.forEach(i => { const s = ist(i.key); if (!s.seen) { s.seen = 0; } });
 }
 
@@ -633,7 +680,7 @@ function quizPool(m, n) {
   return shuffle([...own, ...weakFirst(range).slice(0, n - own.length)]);
 }
 function distractors(it, field, n = 3) {
-  const same = (it.kind === "loan" ? LITEMS : it.kind === "sentence" ? SITEMS.filter(i => Math.abs(i.unit - it.unit) <= 1) : it.day ? DWORDS : ITEMS).filter(i => i !== it && i.kind === it.kind && i[field] !== it[field]);
+  const same = (it.kind === "count" ? CITEMS.filter(i => Math.abs(i.grp - it.grp) <= 1) : it.kind === "loan" ? LITEMS : it.kind === "sentence" ? SITEMS.filter(i => Math.abs(i.unit - it.unit) <= 1) : it.day ? DWORDS : ITEMS).filter(i => i !== it && i.kind === it.kind && i[field] !== it[field]);
   const near = it.day ? same.filter(i => Math.abs(i.day - it.day) <= 4) : same.filter(i => Math.abs(i.mod.nr - it.mod.nr) <= 3);
   const pool = shuffle(near.length >= n ? near : same);
   const out = [];
@@ -665,7 +712,8 @@ function runQuiz(pane, items, opt) {
     const q = qs[i];
     const head = `<div class="prog"><span>${esc(q.label || opt.title)}</span><span>${i + 1} / ${qs.length}</span></div><div class="prog-bar"><i style="width:${100 * i / qs.length}%"></i></div>`;
     const answer = q2 => { score += q2; i++; noteType(q.type, q2 > 0); };
-    if (q.type === "listen" || q.type === "jp2en") qChoice(pane, head, q, answer, next);
+    if (q.type === "num") qNum(pane, head, q, answer, next);
+    else if (q.type === "listen" || q.type === "jp2en") qChoice(pane, head, q, answer, next);
     else if (q.type === "en2jp") qChoice(pane, head, q, answer, next);
     else qSpeak(pane, head, q.it, answer, next, q.type === "repeat", q);
   };
@@ -685,6 +733,31 @@ function runQuiz(pane, items, opt) {
     pane.innerHTML = `<div class="card">${opt.intro}<div class="row" style="margin-top:14px"><button class="btn" id="qgo" type="button">Start</button></div></div>`;
     $("#qgo").addEventListener("click", next); $("#qgo").focus();
   } else next();
+}
+// one number by ear inside a lesson (price, time, platform, …); counts toward Numbers mastery too
+function qNum(pane, head, q, answer, next) {
+  const kind = q.kind, cur = q.cur || (q.cur = NUMKINDS[kind].gen());
+  pane.innerHTML = `<div class="card">${head}
+    <div class="prompt">What number do you hear? <span class="mute small">(${esc(NUMKINDS[kind].label.toLowerCase())})</span></div>
+    <div class="row"><button class="play" id="nPl" type="button" aria-label="Play">▶</button><button class="play slow" id="nPs" type="button" aria-label="Play slowly">0.7×</button></div>
+    <form id="nF" class="row" style="margin-top:14px;gap:8px"><input id="nIn" type="text" inputmode="${kind === "time" || kind === "date" ? "text" : "numeric"}" autocomplete="off" placeholder="${esc(NUMKINDS[kind].hint)}" aria-label="${esc(NUMKINDS[kind].hint)}" style="max-width:260px"><button class="btn" type="submit">Check</button><button class="btn ghost" id="nGive" type="button">Show answer</button></form>
+    <div id="nFb"></div></div>`;
+  const say = slow => { synth && synth.cancel(); speak(cur.kana, { rate: slow ? 0.75 : 1 }); };
+  $("#nPl").addEventListener("click", () => say(false)); $("#nPs").addEventListener("click", () => say(true));
+  let done = false;
+  const fin = ok => {
+    if (done) return; done = true;
+    numNote(kind, ok); answer(ok ? 2 : 0);
+    $("#nF").querySelectorAll("input,button").forEach(x => x.disabled = true);
+    $("#nFb").innerHTML = `<div class="feedback ${ok ? "good" : "bad"}"><b>${ok ? "Correct!" : "The answer was " + esc(cur.ans)}</b>
+      <div class="big-jp" style="font-size:26px">${esc(cur.jp)}</div><div class="mute">${esc(cur.kana)} · ${esc(cur.en)}</div>
+      <div class="row" style="margin-top:10px"><button class="btn" id="nx" type="button">Next</button><button class="btn ghost" id="nRe" type="button">▶ Hear it again</button></div></div>`;
+    if (!ok) say(true);
+    $("#nRe").addEventListener("click", () => say(false)); $("#nx").focus(); $("#nx").addEventListener("click", next);
+  };
+  $("#nF").addEventListener("submit", e => { e.preventDefault(); const v = $("#nIn").value; if (!v.trim()) return; fin(normNumAns(v, kind) === cur.ans); });
+  $("#nGive").addEventListener("click", () => fin(false));
+  $("#nIn").focus(); setTimeout(() => say(false), 250);
 }
 function qChoice(pane, head, q, answer, next) {
   const it = q.it, toEn = q.type !== "en2jp";
@@ -1485,6 +1558,7 @@ function pageToolkit() {
     ["#signs", "止", "Read the signs", "Drawings of real Japanese signs: exits, toilets, push and pull, open and closed. Browse or take the quiz."],
     ["#numbers", "¥", "Numbers by ear", "Learn the patterns, practise prices, times, platforms, rooms and dates, then take the test."],
     ["#weak", "⚑", "Weak points", "What often goes wrong for you, found automatically, with focused practice."],
+    ["#count", "数", "Counting", "1 to 10,000, hitotsu-futatsu, and the counters for tickets, bottles, glasses, people and nights."],
     ["#phone", "📱", "On every device", "iPhone, Android, Mac and Windows: install the app and use it offline."]
   ];
   app.innerHTML = `<h1>Toolkit</h1>${onlineNote}<p>Extra ways to practise next to the course. Everything uses the modules you have unlocked.</p>
@@ -1714,6 +1788,16 @@ function pageDaily() {
 }
 // The day's speaking practice: sentences out loud, then answering in the step's conversation,
 // a phrase to keep a conversation going, a few words, and weak points from earlier.
+// Everyday extras in the daily lesson: a counting phrase to say, a number to catch by ear, and on even days a loanword to say.
+const NUMORDER = ["price", "time", "platform", "people", "room", "date"];
+const COUNT_DAY = () => CITEMS.filter(i => [2, 5, 6, 7, 8, 10].includes(i.grp));
+function dayExtras(d) {
+  const cs = COUNT_DAY(), c = cs[(d - 1) % cs.length], out = [];
+  out.push({ it: c, type: boxOf(c) >= 1 ? "speak" : "repeat", label: "count it" });
+  out.push({ it: c, type: "num", kind: NUMORDER[(d - 1) % NUMORDER.length], label: "catch the number" });
+  if (d % 2 === 0 && LITEMS.length) { const l = LITEMS[(d / 2 - 1) % LITEMS.length]; out.push({ it: l, type: boxOf(l) >= 1 ? "speak" : "repeat", label: "say a loanword the Japanese way" }); }
+  return out;
+}
 function dayPlan(d) {
   const sents = daySent(d), words = dayWords(d), pos = (d - 1) % 5;
   const turns = (CTURNS[unitNr(d) - 1] || []).slice();
@@ -1728,6 +1812,7 @@ function dayPlan(d) {
     ...shuffle(sents).map(it => ({ it, type: "speak", label: L(3, "say it from memory") })),
     ...reply.map(it => ({ it, type: "reply", ctx: it.ctx, label: L(4, "answer in the conversation") })),
     { it: rescue, type: pos === 0 || boxOf(rescue) < 1 ? "repeat" : "speak", label: L(4, "keep the conversation going") },
+    ...dayExtras(d).map(q => Object.assign(q, { label: L(4, q.label) })),
     ...shuffle(words).slice(0, 4).map((it, k) => ({ it, type: k % 2 ? "listen" : "jp2en", label: L(5, "recognise today's words") })),
     ...weak.map(it => ({ it, type: it.ctx ? "reply" : "speak", ctx: it.ctx, weak: true, label: "Extra: one of your weak points" })),
   ];
@@ -1777,8 +1862,10 @@ function pageDay(n, tab) {
   } else if (tab === "words") {
     pane.innerHTML = `<p><b>Recognise these ${words.length} words.</b> You only need to understand them when you hear or read them. Listen to each one once or twice. In Practice you pick the meaning.</p>
       <div class="row" style="margin:12px 0"><button class="btn blue" id="playAll" type="button">▶ Read all words aloud</button></div>
-      <div class="list">${words.map(dayItemRow).join("")}</div>`;
+      <div class="list">${words.map(dayItemRow).join("")}</div>
+      ${(() => { const sg = SIGNS[(d - 1) % SIGNS.length]; return `<div class="card sotd"><div class="sotd-pic">${drawSign(sg)}</div><div><span class="k">Sign of the day</span><div class="jpl">${esc(sg[0])}</div><div class="ro">${esc(sg[2])} · ${esc(sg[3])}</div><p class="mute small">${esc(sg[4])}</p><button class="btn ghost small" data-kw="${esc(sg[1])}" type="button">▶ Play</button> <a class="btn ghost small" href="#signs">All signs</a></div></div>`; })()}`;
     $("#playAll").addEventListener("click", () => narrate(words, { title: `Day ${d}: words` }));
+    pane.querySelectorAll("[data-kw]").forEach(b => b.addEventListener("click", () => { synth && synth.cancel(); speak(b.dataset.kw); }));
   } else if (tab === "practice") {
     const plan = dayPlan(d);
     const turns = plan.filter(q => q.type === "reply").length;
@@ -1786,7 +1873,7 @@ function pageDay(n, tab) {
       intro: `<div class="prompt" style="margin-top:0">Speaking practice for day ${d}</div>
         <p>Today's goal: say these sentences so a Japanese person understands you, and answer in a real conversation.</p>
         <ol><li><b>Say it after me:</b> today's sentences, with text and audio.</li><li><b>Pick the right Japanese</b> for a few of them.</li><li><b>Say it from memory.</b> Use Hint if you get stuck.</li>
-        ${turns ? `<li><b>Answer in the conversation:</b> the other person speaks, you reply out loud (${turns}×).</li>` : ""}<li><b>Keep the conversation going:</b> one phrase for when you don't understand.</li><li><b>Recognise 4 words</b> from today.</li></ol>
+        ${turns ? `<li><b>Answer in the conversation:</b> the other person speaks, you reply out loud (${turns}×).</li>` : ""}<li><b>Keep the conversation going:</b> one phrase for when you don't understand, plus a <a href="#count">counting</a> phrase and a number by ear${d % 2 === 0 ? ", and a loanword" : ""}.</li><li><b>Recognise 4 words</b> from today.</li></ol>
         ${plan.some(q => q.weak) ? `<p class="mute small">Plus a few of <a href="#weak">your weak points</a>, so they keep coming back until you know them.</p>` : ""}
         <p class="mute small">Score 70% or more to finish the day. Small pronunciation differences are accepted.</p>`,
       onDone: finishDay, next: lastOfStep ? `#day/${d}/test` : d < DAYS ? `#day/${d + 1}` : "#daily", nextLabel: lastOfStep ? "Take the step test" : d < DAYS ? `Go to day ${d + 1}` : "Back to the overview" });
@@ -1823,6 +1910,88 @@ if (LOAN) {
 }
 const LOAN_SENT = LOAN ? LOAN.sents.map(r => ({ key: "ls|" + r[0], mod: LOAN_MOD, kind: "loansent", jp: r[0], kana: r[1], romaji: r[2], en: r[3], note: "", words: r[4] || [] })) : [];
 LOAN_SENT.forEach(it => { if (!BYKEY[it.key]) BYKEY[it.key] = it; });
+// ---------- counting: numbers, the native つ counter and the counters you need on a trip ----------
+const COUNT_MOD = { id: "count", title: "Counting", nr: 0 };
+const CGROUPS = [
+  ["Numbers 0–10", "The base of everything. Where there are two readings, the first one is the safest to use.", [
+    ["ゼロ", "ぜろ", "zero", "0", "also rei (零)"], ["一", "いち", "ichi", "1"], ["二", "に", "ni", "2"], ["三", "さん", "san", "3"], ["四", "よん", "yon", "4", "also shi"], ["五", "ご", "go", "5"],
+    ["六", "ろく", "roku", "6"], ["七", "なな", "nana", "7", "also shichi"], ["八", "はち", "hachi", "8"], ["九", "きゅう", "kyū", "9", "also ku"], ["十", "じゅう", "jū", "10"]]],
+  ["Bigger numbers", "Tens are “two ten”, “three ten”: 20 is ni-jū. Watch the sound changes with 300, 600, 800, 3,000 and 8,000. Japanese counts large amounts in units of 10,000 (man).", [
+    ["十一", "じゅういち", "jūichi", "11"], ["二十", "にじゅう", "nijū", "20"], ["四十", "よんじゅう", "yonjū", "40"], ["九十九", "きゅうじゅうきゅう", "kyūjūkyū", "99"],
+    ["百", "ひゃく", "hyaku", "100"], ["三百", "さんびゃく", "sanbyaku", "300", "hyaku → byaku"], ["六百", "ろっぴゃく", "roppyaku", "600"], ["八百", "はっぴゃく", "happyaku", "800"],
+    ["千", "せん", "sen", "1,000"], ["三千", "さんぜん", "sanzen", "3,000", "sen → zen"], ["八千", "はっせん", "hassen", "8,000"], ["一万", "いちまん", "ichiman", "10,000", "man = 10,000"], ["五万", "ごまん", "goman", "50,000"]]],
+  ["Things: hitotsu, futatsu…", "The all-round counter for 1 to 10 things. If you don't know the right counter, this one always works: point and say it with kudasai.", [
+    ["一つ", "ひとつ", "hitotsu", "one (thing)"], ["二つ", "ふたつ", "futatsu", "two (things)"], ["三つ", "みっつ", "mittsu", "three (things)"], ["四つ", "よっつ", "yottsu", "four (things)"], ["五つ", "いつつ", "itsutsu", "five (things)"],
+    ["六つ", "むっつ", "muttsu", "six (things)"], ["七つ", "ななつ", "nanatsu", "seven (things)"], ["八つ", "やっつ", "yattsu", "eight (things)"], ["九つ", "ここのつ", "kokonotsu", "nine (things)"], ["十", "とお", "tō", "ten (things)"]]],
+  ["Small items: 個 (ko)", "For small, roundish things: fruit, sweets, eggs, pieces.", [
+    ["一個", "いっこ", "ikko", "1 piece"], ["二個", "にこ", "niko", "2 pieces"], ["三個", "さんこ", "sanko", "3 pieces"], ["六個", "ろっこ", "rokko", "6 pieces"], ["八個", "はっこ", "hakko", "8 pieces"], ["十個", "じゅっこ", "jukko", "10 pieces"]]],
+  ["Flat things: 枚 (mai)", "Tickets, sheets of paper, plates, T-shirts.", [
+    ["一枚", "いちまい", "ichimai", "1 ticket / sheet"], ["二枚", "にまい", "nimai", "2 tickets / sheets"], ["三枚", "さんまい", "sanmai", "3 tickets / sheets"]]],
+  ["Long things: 本 (hon)", "Bottles, umbrellas, pens, trains. The sound changes: ippon, sanbon, roppon.", [
+    ["一本", "いっぽん", "ippon", "1 bottle / long thing"], ["二本", "にほん", "nihon", "2 bottles"], ["三本", "さんぼん", "sanbon", "3 bottles"], ["六本", "ろっぽん", "roppon", "6 bottles"], ["八本", "はっぽん", "happon", "8 bottles"], ["十本", "じゅっぽん", "juppon", "10 bottles"]]],
+  ["Cups and glasses: 杯 (hai)", "Glasses of beer, cups of coffee, bowls of rice. Also: mō ippai, one more.", [
+    ["一杯", "いっぱい", "ippai", "1 glass / cup"], ["二杯", "にはい", "nihai", "2 glasses"], ["三杯", "さんばい", "sanbai", "3 glasses"]]],
+  ["People: 人", "One and two are special. You'll say this at every restaurant door.", [
+    ["一人", "ひとり", "hitori", "1 person"], ["二人", "ふたり", "futari", "2 people"], ["三人", "さんにん", "sannin", "3 people"], ["四人", "よにん", "yonin", "4 people"]]],
+  ["Nights and times: 泊, 回, 階", "Nights at a hotel, how many times, and floors in a building.", [
+    ["一泊", "いっぱく", "ippaku", "1 night (stay)"], ["二泊", "にはく", "nihaku", "2 nights"], ["三泊", "さんぱく", "sanpaku", "3 nights"],
+    ["一回", "いっかい", "ikkai", "once / 1 time"], ["二回", "にかい", "nikai", "twice / 2 times"], ["三階", "さんがい", "sangai", "3rd floor", "floors use 階: ikkai, nikai, sangai"]]],
+  ["Asking how many", "Questions you'll hear or need.", [
+    ["いくつですか。", "いくつですか", "Ikutsu desu ka.", "How many?"], ["何人ですか。", "なんにんですか", "Nannin desu ka.", "How many people?"],
+    ["何名様ですか。", "なんめいさまですか", "Nanmei-sama desu ka.", "How many people? (very polite, said by staff)"], ["何枚ですか。", "なんまいですか", "Nanmai desu ka.", "How many (tickets)?"], ["いくらですか。", "いくらですか", "Ikura desu ka.", "How much is it?"]]],
+  ["In sentences", "Counting the way you'll really use it on the trip.", [
+    ["ビールを二つください。", "びーるをふたつください", "Bīru o futatsu kudasai.", "Two beers, please."], ["二人です。", "ふたりです", "Futari desu.", "Two people. (at the restaurant door)"],
+    ["大人二枚ください。", "おとなにまいください", "Otona nimai kudasai.", "Two adult tickets, please."], ["水を一本ください。", "みずをいっぽんください", "Mizu o ippon kudasai.", "One bottle of water, please."],
+    ["これを三つください。", "これをみっつください", "Kore o mittsu kudasai.", "Three of these, please."], ["二泊です。", "にはくです", "Nihaku desu.", "Two nights. (at hotel check-in)"], ["もう一杯ください。", "もういっぱいください", "Mō ippai kudasai.", "One more glass, please."]]],
+];
+const CITEMS = [];
+CGROUPS.forEach((g, gi) => g[2].forEach(r => {
+  const key = "c|" + gi + "|" + r[0];
+  if (BYKEY[key]) return;
+  const it = { key, mod: COUNT_MOD, kind: "count", jp: r[0], kana: r[1], romaji: r[2], en: r[3], note: r[4] || "", grp: gi };
+  BYKEY[key] = it; CITEMS.push(it);
+}));
+const CTABS = [["learn", "Learn"], ["practice", "Practise"], ["sentences", "In sentences"]];
+function pageCount(tab, g) {
+  setNav("toolkit");
+  tab = CTABS.some(t => t[0] === tab) ? tab : "learn";
+  const known = CITEMS.filter(i => boxOf(i) >= 3).length;
+  app.innerHTML = `<p class="crumb"><a href="#toolkit">Toolkit</a> › Counting</p>
+    <h1>Counting <span class="jp mute" style="font-size:.6em">数え方 kazoekata</span></h1>
+    <p>Japanese counts things with a small word after the number: 2 tickets is <i>nimai</i>, 2 bottles <i>nihon</i>, 2 people <i>futari</i>. You don't need them all: <b>hitotsu, futatsu, mittsu</b> works for almost anything. ${CITEMS.length} items · ${known} known well. For hearing prices and times, see <a href="#numbers">Numbers by ear</a>.</p>
+    <nav class="tabs">${CTABS.map(([k, l]) => `<a href="#count/${k}" class="${k === tab ? "on" : ""}">${l}</a>`).join("")}</nav>
+    <div id="cp"></div>`;
+  const cp = $("#cp");
+  const row = it => `<div class="item"><div class="row"><button class="play" data-say="${esc(it.key)}" aria-label="Play">▶</button><button class="play slow" data-say-slow="${esc(it.key)}" aria-label="Play slowly">0.7×</button></div>
+    <div><div class="jpl">${esc(it.jp)}</div>${it.kana !== it.jp ? `<div class="kana">${esc(it.kana)}</div>` : ""}<div class="ro">${esc(it.romaji)}</div><div class="en">${esc(it.en)}${it.note ? ` <span class="tag">${esc(it.note)}</span>` : ""}</div></div>${dots(it)}</div>`;
+  const last = CGROUPS.length - 1;
+  if (tab === "learn") {
+    cp.innerHTML = CGROUPS.slice(0, last).map((gr, gi) => `<h2>${esc(gr[0])}</h2><p class="mute">${esc(gr[1])}</p>
+      <div class="row" style="margin:8px 0"><button class="btn blue small" data-cg="${gi}" type="button">▶ Read aloud</button><a class="btn ghost small" href="#count/practice/${gi}">Practise this list</a></div>
+      <div class="list">${CITEMS.filter(i => i.grp === gi).map(row).join("")}</div>`).join("") + `<div class="row" style="margin-top:16px"><a class="btn" href="#count/practice">Next: Practise →</a></div>`;
+    cp.querySelectorAll("[data-cg]").forEach(b => b.addEventListener("click", () => narrate(CITEMS.filter(i => i.grp === +b.dataset.cg), { title: CGROUPS[+b.dataset.cg][0] })));
+  } else if (tab === "practice") {
+    const gi = g === undefined || g === "" ? undefined : +g;
+    const pool = gi === undefined ? CITEMS : CITEMS.filter(i => i.grp === gi);
+    const mk = list => [
+      ...list.slice(0, 4).map(it => ({ it, type: "listen", label: "Part 1 of 3: hear it, pick the meaning" })),
+      ...list.slice(4, 7).map(it => ({ it, type: "en2jp", label: "Part 2 of 3: pick the Japanese" })),
+      ...list.slice(7, 10).map(it => ({ it, type: "speak", label: "Part 3 of 3: say it yourself" })),
+    ];
+    const pick = weakFirst(pool).slice(0, 10);
+    cp.innerHTML = `<div class="row" style="gap:8px;margin:10px 0">${["All", ...CGROUPS.map(x => x[0])].map((n, k) => `<a class="chip${(k === 0 ? gi === undefined : gi === k - 1) ? " on" : ""}" href="#count/practice${k ? "/" + (k - 1) : ""}">${esc(n)}</a>`).join("")}</div><div id="cq"></div>`;
+    runQuiz($("#cq"), pick, { plan: mk(pick), replan: () => mk(weakFirst(pool).slice(0, 10)), title: "Counting",
+      intro: `<div class="prompt" style="margin-top:0">Practise ${gi === undefined ? "counting" : esc(CGROUPS[gi][0].toLowerCase())}</div><p>10 items, the ones you know least first: hear them, recognise them, then say them yourself.</p>`,
+      next: "#count/sentences", nextLabel: "Next: In sentences" });
+  } else {
+    const ss = CITEMS.filter(i => i.grp === last);
+    cp.innerHTML = `<p>${esc(CGROUPS[last][1])} Listen, then say them out loud.</p>
+      <div class="row" style="margin:12px 0;gap:10px"><button class="btn blue" id="csAll" type="button">▶ Read all aloud</button>${speedCtl()}<a class="btn ghost" href="#count/practice/${last}">Practise these</a></div>
+      <div class="list">${ss.map(row).join("")}</div>`;
+    $("#csAll").addEventListener("click", () => narrate(ss, { title: "Counting" }));
+  }
+}
+
 const LTABS = [["how", "How it works"], ["words", "Word lists"], ["fakes", "False friends"], ["practice", "Practice"], ["sentences", "In sentences"]];
 function loanRow(it) {
   return `<div class="item"><div class="row"><button class="play" data-say="${esc(it.key)}" aria-label="Play">▶</button><button class="play slow" data-say-slow="${esc(it.key)}" aria-label="Play slowly">0.7×</button></div>
@@ -2389,7 +2558,7 @@ function phoneTab(p) {
   const tb = $("#tbBadge"); if (tb) { const n = dueItems().length; tb.textContent = n ? (n > 99 ? "99+" : n) : ""; }
 }
 // ---------- weak points: found automatically from your answers ----------
-const TYPENAME = { listen: "Understanding by ear", jp2en: "Reading the meaning", en2jp: "Picking the right Japanese", repeat: "Saying it after the voice", speak: "Saying it from memory", reply: "Answering in a conversation" };
+const TYPENAME = { num: "Numbers by ear", listen: "Understanding by ear", jp2en: "Reading the meaning", en2jp: "Picking the right Japanese", repeat: "Saying it after the voice", speak: "Saying it from memory", reply: "Answering in a conversation" };
 function soundPool(k) {
   const re = SOUNDS[k].re, upto = nextDay() + 2;
   const pool = SITEMS.filter(i => i.day <= upto && re.test(norm(i.kana))).concat(ITEMS.filter(i => i.kind === "phrase" && isSeen(i) && re.test(norm(i.kana))), RESCUE.filter(i => re.test(norm(i.kana))));
@@ -2446,7 +2615,7 @@ function pageToday() {
   const due = dueItems().length, cur = currentModule(), cs = mst(cur.id);
   const done = MODS.filter(m => mst(m.id).done).length;
   const [gj, ge] = greet();
-  const quick = [["#signs", "止", "Signs"], ["#numbers", "¥", "Numbers"], ["#loan", "カ", "Loanwords"], ["#card", "🗂", "Survival card"], ["#narrator", "▶", "Listen"], ["#kana/hira", "あ", "Kana"]];
+  const quick = [["#count", "数", "Counting"], ["#numbers", "¥", "Numbers"], ["#signs", "止", "Signs"], ["#loan", "カ", "Loanwords"], ["#card", "🗂", "Survival card"], ["#narrator", "▶", "Listen"], ["#kana/hira", "あ", "Kana"]];
   app.innerHTML = `<div class="today">
     <p class="greet"><span class="jp">${gj}</span> <span class="mute">${ge}${S.settings.nameSet ? ", " + esc(ME.en) : ""}</span></p>
     ${S.settings.nameSet ? "" : `<a class="tcard" href="#settings"><span class="k">New here?</span><b class="t2">Set your name</b><span class="sub">So lessons like “I'm …” use your own name in Japanese →</span></a>`}
@@ -2473,7 +2642,7 @@ function pageMore() {
   if (!isPhone()) { location.replace("#toolkit"); return; }
   const rows = [
     ["Learn", [["#words", "語", "Words", "Search all words and phrases"], ["#loan", "カ", "Loanwords", "Katakana words from English"], ["#narrator", "▶", "Narrator", "Hands-free listening"]]],
-    ["Practise", [["#signs", "止", "Read the signs", "39 real signs with a quiz"], ["#numbers", "¥", "Numbers by ear", "Prices, times, platforms"], ["#dictation", "✎", "Dictation", "Hear it, type it"], ["#lab", "🎙", "Pronunciation lab", "Record and compare"], ["#weak", "⚑", "Weak points", "What often goes wrong, with practice"], ["#kana/hira", "あ", "Kana chart", "Hiragana and katakana"]]],
+    ["Practise", [["#signs", "止", "Read the signs", "39 real signs with a quiz"], ["#numbers", "¥", "Numbers by ear", "Prices, times, platforms"], ["#count", "数", "Counting", "Things, tickets, glasses, people"], ["#dictation", "✎", "Dictation", "Hear it, type it"], ["#lab", "🎙", "Pronunciation lab", "Record and compare"], ["#weak", "⚑", "Weak points", "What often goes wrong, with practice"], ["#kana/hira", "あ", "Kana chart", "Hiragana and katakana"]]],
     ["On the trip", [["#card", "🗂", "Survival card", "30 phrases and emergency numbers"], ["#map", "🗾", "Map", "Places from the course"]]],
     ["You", [["#progress", "▦", "Progress", "Streak and memory levels"], ["#settings", "⚙", "Settings", "Voices, speed, trip date"], ["#resources", "↗", "Resources", "Free courses and links"], ["#phone", "📱", "On every device", "Install, offline, voices"]]],
   ];
@@ -2505,6 +2674,7 @@ function route() {
   else if (p === "signs") pageSigns(a);
   else if (p === "phone") pagePhone();
   else if (p === "loan") pageLoan(a);
+  else if (p === "count") pageCount(a, b);
   else if (p === "today") pageToday();
   else if (p === "weak") pageWeak(a);
   else if (p === "more") pageMore();
